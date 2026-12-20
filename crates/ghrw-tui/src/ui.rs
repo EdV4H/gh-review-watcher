@@ -217,6 +217,10 @@ pub fn draw(f: &mut Frame, app: &App) {
         Span::raw(":actions "),
         Span::styled("R", Style::default().fg(Color::Cyan)),
         Span::raw(":rule"),
+        Span::styled(
+            format!("   [{}]", app.mode),
+            Style::default().fg(Color::DarkGray),
+        ),
     ]);
     f.render_widget(Paragraph::new(help), help_area);
 

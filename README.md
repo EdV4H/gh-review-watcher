@@ -16,6 +16,7 @@ GitHub上の自分に関係するPR（レビュー依頼・レビュー済み・
 - Enter押下で選択PRに対するアクション実行
 - 時間ベースのフィルタ（All / 24h / 7d）でアクティブなPRに絞り込み
 - リフレッシュ中のインジケーター表示
+- `gh-review-watcher daemon` で常駐させ、TUI（や今後の GUI）はそこにつなぐだけにできる
 
 ## キーバインド
 
@@ -204,6 +205,27 @@ when = { kind = ["review"], status = ["rereview"] }
 - 初めて起動したとき（DB が空のとき）は、今開いている PR を既知として記録するだけで、フックは走りません。
 - 保存をやり直したいときは `state.db` を消してください。
 
+### 常駐（daemon）
+
+`gh-review-watcher daemon` で、ポーリングとフックだけを行うプロセスを常駐させられます。TUI は起動時に daemon のソケットにつながればそこから状態を受け取り、自分ではポーリングしません（ステータス行に `[daemon]` と出ます）。つながらなければ今までどおり自分でポーリングします（`[単体]`）。
+
+- ソケットは `$XDG_STATE_HOME/gh-review-watcher/daemon.sock`（未設定なら `~/.local/state/gh-review-watcher/daemon.sock`）。権限は 0600 で、1 行 1 JSON のメッセージをやり取りします（型は `crates/ghrw-proto`）。
+- daemon は 1 つしか起動できません。2 つ目は「another daemon is already listening」で終了します。
+- TUI の `r`・`a`・`R` は daemon に送られ、daemon 側で実行されます。daemon が落ちても TUI は 3 秒ごとにつなぎ直します。
+- daemon があっても自分でポーリングしたいときは `gh-review-watcher --standalone`。
+- フックは daemon の環境で動きます。launchd から起動した daemon には `ZELLIJ` などの端末の環境変数が無いので、zellij のペインを開くフックはそのままでは動きません。TUI を `--standalone` で使うか、フックの中で `zellij --session <名前>` のように相手を指定してください。
+
+macOS でログイン時に起動するには、launchd の plist を書き出して登録します。
+
+```bash
+gh-review-watcher daemon --print-launchd-plist > ~/Library/LaunchAgents/io.github.edv4h.gh-review-watcher.plist
+launchctl bootstrap gui/$(id -u) ~/Library/LaunchAgents/io.github.edv4h.gh-review-watcher.plist
+# 止める
+launchctl bootout gui/$(id -u)/io.github.edv4h.gh-review-watcher
+```
+
+plist には今の `PATH` を書き込むので、`gh` や `claude` が見える端末で実行してください。launchd から起動したときの標準出力・標準エラーは `~/.local/state/gh-review-watcher/daemon.out.log` と `daemon.err.log` に、動作のログはこれまでどおり `/tmp/gh-review-watcher.log` に出ます。
+
 ### テンプレート変数
 
 | 変数 | 内容 |
@@ -258,10 +280,12 @@ Cargo workspace です。UI に依存しない処理は `ghrw-core` に置き、
 | crate | 役割 |
 |-------|------|
 | `crates/ghrw-core` | PR の取得（`github`、`gh api graphql`）、状態の判定（`status`）、自動化ルール（`rules`）、Claude の判定ファイル（`verdict`）、設定の読み込み、テンプレート展開とフック実行、ポーリングごとの差分判定（`poll`）、状態の保存（`store`、SQLite）、ポーリングのループ（`watcher`） |
-| `crates/ghrw-tui` | TUI（バイナリ名 `gh-review-watcher`） |
+| `crates/ghrw-proto` | daemon とクライアントの間でやり取りする JSON の型 |
+| `crates/ghrw-daemon` | 常駐プロセス（Unix ソケットで状態とイベントを配信し、クライアントの依頼を実行） |
+| `crates/ghrw-tui` | TUI（バイナリ名 `gh-review-watcher`。`daemon` サブコマンドもここから起動） |
 
 ```bash
-cargo test   # ghrw-core の単体テスト
+cargo test   # 全 crate の単体テスト
 ```
 
 ## 前提条件

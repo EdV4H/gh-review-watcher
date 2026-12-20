@@ -65,6 +65,9 @@ pub struct WatchState {
     /// Status changes found by the last [`observe`](Self::observe), for the
     /// store's history and for frontends.
     pub last_changes: Vec<StatusChange>,
+    /// PRs the last poll found newly in the hook scope, and ones that left it.
+    pub last_new: Vec<PullRequest>,
+    pub last_removed: Vec<PullRequest>,
 }
 
 fn run(pr: &PullRequest, act: &ActionCommand, prev_status: Option<Status>) -> Option<HookRun> {
@@ -96,6 +99,8 @@ impl WatchState {
     pub fn observe(&mut self, all_prs: &[PullRequest], config: &Config) -> HookPlan {
         let mut plan = HookPlan::default();
         self.last_changes.clear();
+        self.last_new.clear();
+        self.last_removed.clear();
 
         if all_prs.is_empty() {
             log("Skipping state update: empty API response");
@@ -125,6 +130,7 @@ impl WatchState {
             all_prs.len(),
             new_prs.len()
         ));
+        self.last_new = new_prs.iter().map(|pr| (*pr).clone()).collect();
         for pr in new_prs.iter().filter(|pr| pr.review_requested) {
             for act in &config.on_new_pr {
                 plan.on_new_pr.extend(run(pr, act, None));
@@ -141,6 +147,7 @@ impl WatchState {
             .map(|(_, prev)| prev)
             .collect();
         removed.sort_by_key(|pr| key_of(pr));
+        let removed_owned: Vec<PullRequest> = removed.iter().map(|pr| (*pr).clone()).collect();
         for pr in removed {
             for act in &config.on_remove {
                 plan.on_remove.extend(run(pr, act, pr.status));
@@ -205,6 +212,7 @@ impl WatchState {
             ));
         }
 
+        self.last_removed = removed_owned;
         self.prs = current;
         plan
     }

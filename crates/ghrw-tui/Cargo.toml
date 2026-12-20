@@ -10,6 +10,8 @@ path = "src/main.rs"
 
 [dependencies]
 ghrw-core.workspace = true
+ghrw-proto.workspace = true
+ghrw-daemon.workspace = true
 ratatui.workspace = true
 crossterm.workspace = true
 tokio.workspace = true

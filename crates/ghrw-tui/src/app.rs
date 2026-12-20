@@ -169,6 +169,8 @@ pub struct App {
     pub notice: Option<String>,
     pub auto_actions: Vec<AutoAction>,
     pub rule_dialog: Option<RuleDialog>,
+    /// "daemon" or "単体" (standalone), shown in the status bar.
+    pub mode: &'static str,
     pub should_quit: bool,
     pub refreshing: bool,
     pub filter: Filter,
@@ -190,6 +192,7 @@ impl App {
             notice: None,
             auto_actions: Vec::new(),
             rule_dialog: None,
+            mode: "",
             should_quit: false,
             refreshing: false,
             filter: Filter::All,

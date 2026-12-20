@@ -1,0 +1,357 @@
+//! The daemon: the only process that polls GitHub and runs hooks, so any
+//! number of clients (TUI, GUI) can be open without hooks running twice.
+//!
+//! It serves [`ghrw_proto`] messages, one JSON object per line, on a Unix
+//! socket at [`socket_path`]. See `launchd_plist` for running it at login on
+//! macOS.
+
+use chrono::{NaiveDate, Utc};
+use ghrw_core::action;
+use ghrw_core::config::Config;
+use ghrw_core::github::PullRequest;
+use ghrw_core::log::log;
+use ghrw_core::rules::{self, Policy};
+use ghrw_core::store;
+use ghrw_core::watcher::{self, Snapshot, WatcherEvent};
+use ghrw_core::wire;
+use ghrw_proto::{self as proto, ClientMsg, ServerMsg};
+use std::collections::HashSet;
+use std::path::{Path, PathBuf};
+use std::sync::{Arc, Mutex};
+use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
+use tokio::net::{UnixListener, UnixStream};
+use tokio::sync::{broadcast, mpsc};
+
+/// `~/.local/state/gh-review-watcher/daemon.sock` (next to `state.db`).
+pub fn socket_path() -> PathBuf {
+    store::default_path().with_file_name("daemon.sock")
+}
+
+/// Make `path` ready to bind: fail if a daemon already answers there, remove
+/// a stale socket file otherwise.
+pub async fn claim_socket(path: &Path) -> Result<(), String> {
+    if UnixStream::connect(path).await.is_ok() {
+        return Err(format!(
+            "another daemon is already listening on {}",
+            path.display()
+        ));
+    }
+    if path.exists() {
+        std::fs::remove_file(path)
+            .map_err(|e| format!("Failed to remove stale {}: {e}", path.display()))?;
+    }
+    if let Some(dir) = path.parent() {
+        std::fs::create_dir_all(dir).map_err(|e| e.to_string())?;
+    }
+    Ok(())
+}
+
+/// Bind the socket, start polling, and serve until the process ends.
+pub async fn run(config: Config) -> Result<(), String> {
+    let path = socket_path();
+    claim_socket(&path).await?;
+    let listener =
+        UnixListener::bind(&path).map_err(|e| format!("Failed to bind {}: {e}", path.display()))?;
+    restrict_permissions(&path);
+    log(&format!("Daemon listening on {}", path.display()));
+    eprintln!("gh-review-watcher daemon: listening on {}", path.display());
+
+    let (tx, rx) = mpsc::unbounded_channel();
+    let refresh = watcher::spawn_watcher(config.clone(), tx);
+    serve(listener, rx, refresh, config).await;
+    Ok(())
+}
+
+#[cfg(unix)]
+fn restrict_permissions(path: &Path) {
+    use std::os::unix::fs::PermissionsExt;
+    let _ = std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o600));
+}
+
+/// What every client gets on connect, kept up to date by the poll loop.
+#[derive(Default)]
+struct Shared {
+    snapshot_line: Option<String>,
+    prs: Vec<PullRequest>,
+}
+
+/// Serve clients on `listener`, broadcasting what `events` delivers.
+/// Separate from [`run`] so tests can feed snapshots without `gh`.
+pub async fn serve(
+    listener: UnixListener,
+    mut events: mpsc::UnboundedReceiver<WatcherEvent>,
+    refresh: mpsc::UnboundedSender<()>,
+    config: Config,
+) {
+    let shared = Arc::new(Mutex::new(Shared::default()));
+    let (bcast, _) = broadcast::channel::<String>(256);
+    let config = Arc::new(config);
+    let mut seen_actions: Option<HashSet<(String, String, u64, String)>> = None;
+
+    loop {
+        tokio::select! {
+            accepted = listener.accept() => match accepted {
+                Ok((stream, _)) => {
+                    let ctx = ClientCtx {
+                        shared: shared.clone(),
+                        bcast: bcast.subscribe(),
+                        refresh: refresh.clone(),
+                        config: config.clone(),
+                    };
+                    tokio::spawn(handle_client(stream, ctx));
+                }
+                Err(e) => log(&format!("accept failed: {e}")),
+            },
+            ev = events.recv() => {
+                let Some(ev) = ev else { break };
+                for line in on_watcher_event(ev, &shared, &config, &mut seen_actions) {
+                    // No receivers is fine: nobody is connected.
+                    let _ = bcast.send(line);
+                }
+            }
+        }
+    }
+}
+
+/// Turn one watcher event into lines to broadcast, updating `shared`.
+fn on_watcher_event(
+    ev: WatcherEvent,
+    shared: &Mutex<Shared>,
+    config: &Config,
+    seen_actions: &mut Option<HashSet<(String, String, u64, String)>>,
+) -> Vec<String> {
+    match ev {
+        WatcherEvent::Error(message) => vec![proto::encode(&ServerMsg::PollError { message })],
+        WatcherEvent::Updated(snap) => {
+            let mut lines = Vec::new();
+            for event in events_of(&snap, seen_actions) {
+                lines.push(proto::encode(&ServerMsg::Event {
+                    event: Box::new(event),
+                }));
+            }
+            let msg = snapshot_msg(&snap, config);
+            let line = proto::encode(&msg);
+            let mut s = shared.lock().unwrap();
+            s.snapshot_line = Some(line.clone());
+            s.prs = snap.prs;
+            // The snapshot goes first so clients see the state the events refer to.
+            lines.insert(0, line);
+            lines
+        }
+    }
+}
+
+fn snapshot_msg(snap: &Snapshot, config: &Config) -> ServerMsg {
+    ServerMsg::Snapshot {
+        prs: snap.prs.iter().map(wire::pr_to_wire).collect(),
+        warnings: snap.warnings.clone(),
+        auto_actions: snap.auto_actions.iter().map(wire::action_to_wire).collect(),
+        polled_at: Utc::now().to_rfc3339(),
+        actions: config.actions.iter().map(|a| a.name.clone()).collect(),
+    }
+}
+
+fn events_of(
+    snap: &Snapshot,
+    seen_actions: &mut Option<HashSet<(String, String, u64, String)>>,
+) -> Vec<proto::Event> {
+    let mut out: Vec<proto::Event> = Vec::new();
+    out.extend(snap.new_prs.iter().map(|pr| proto::Event::NewPr {
+        pr: wire::pr_to_wire(pr),
+    }));
+    out.extend(snap.removed.iter().map(|pr| proto::Event::Removed {
+        pr: wire::pr_to_wire(pr),
+    }));
+    out.extend(snap.changes.iter().map(|c| proto::Event::StatusChanged {
+        pr: wire::pr_to_wire(&c.pr),
+        from: c.from.map(|s| s.id().to_string()),
+        to: c.to.map(|s| s.id().to_string()),
+    }));
+    let key = |a: &ghrw_core::store::AutoAction| {
+        (a.at.clone(), a.repo.clone(), a.number, a.action.clone())
+    };
+    let current: HashSet<_> = snap.auto_actions.iter().map(key).collect();
+    if let Some(seen) = seen_actions.as_ref() {
+        // Oldest first, like they happened.
+        for a in snap.auto_actions.iter().rev() {
+            if !seen.contains(&key(a)) {
+                out.push(proto::Event::AutoAction {
+                    action: wire::action_to_wire(a),
+                });
+            }
+        }
+    }
+    *seen_actions = Some(current);
+    out
+}
+
+struct ClientCtx {
+    shared: Arc<Mutex<Shared>>,
+    bcast: broadcast::Receiver<String>,
+    refresh: mpsc::UnboundedSender<()>,
+    config: Arc<Config>,
+}
+
+async fn handle_client(stream: UnixStream, mut ctx: ClientCtx) {
+    let (read, mut write) = stream.into_split();
+    let mut lines = BufReader::new(read).lines();
+
+    let hello = proto::encode(&ServerMsg::Hello {
+        version: proto::PROTOCOL_VERSION,
+        pid: std::process::id(),
+    });
+    let initial = ctx.shared.lock().unwrap().snapshot_line.clone();
+    if write.write_all(hello.as_bytes()).await.is_err() {
+        return;
+    }
+    if let Some(line) = initial {
+        if write.write_all(line.as_bytes()).await.is_err() {
+            return;
+        }
+    }
+
+    loop {
+        tokio::select! {
+            line = lines.next_line() => {
+                let Ok(Some(line)) = line else { break };
+                if line.trim().is_empty() {
+                    continue;
+                }
+                let reply = match proto::decode::<ClientMsg>(&line) {
+                    Ok(msg) => handle_request(msg, &ctx),
+                    Err(e) => ServerMsg::Ack { ok: false, message: format!("bad request: {e}") },
+                };
+                if write.write_all(proto::encode(&reply).as_bytes()).await.is_err() {
+                    break;
+                }
+            }
+            msg = ctx.bcast.recv() => {
+                let line = match msg {
+                    Ok(line) => line,
+                    // Fell behind: the latest snapshot replaces what was missed.
+                    Err(broadcast::error::RecvError::Lagged(_)) => {
+                        match ctx.shared.lock().unwrap().snapshot_line.clone() {
+                            Some(l) => l,
+                            None => continue,
+                        }
+                    }
+                    Err(broadcast::error::RecvError::Closed) => break,
+                };
+                if write.write_all(line.as_bytes()).await.is_err() {
+                    break;
+                }
+            }
+        }
+    }
+}
+
+fn ack(ok: bool, message: impl Into<String>) -> ServerMsg {
+    ServerMsg::Ack {
+        ok,
+        message: message.into(),
+    }
+}
+
+fn handle_request(msg: ClientMsg, ctx: &ClientCtx) -> ServerMsg {
+    match msg {
+        ClientMsg::Refresh => {
+            let _ = ctx.refresh.send(());
+            ack(true, "refreshing")
+        }
+        ClientMsg::RunAction {
+            repo,
+            number,
+            action: name,
+        } => {
+            let Some(act) = ctx.config.actions.iter().find(|a| a.name == name) else {
+                return ack(false, format!("no action named '{name}'"));
+            };
+            let shared = ctx.shared.lock().unwrap();
+            let Some(pr) = shared
+                .prs
+                .iter()
+                .find(|p| p.repo() == repo && p.number == number)
+            else {
+                return ack(false, format!("{repo}#{number} is not in the list"));
+            };
+            action::run_command(&act.command, pr);
+            ack(true, format!("ran '{name}' on {repo}#{number}"))
+        }
+        ClientMsg::AddRule {
+            target,
+            policy,
+            review_by,
+        } => {
+            let Some(policy) = Policy::from_id(&policy) else {
+                return ack(false, format!("unknown policy '{policy}'"));
+            };
+            let review_by = match review_by.as_deref().map(str::parse::<NaiveDate>) {
+                None => None,
+                Some(Ok(d)) => Some(d),
+                Some(Err(e)) => return ack(false, format!("bad review_by: {e}")),
+            };
+            match rules::append_rule(
+                &rules::rules_path(),
+                &wire::target_from_wire(&target),
+                policy,
+                review_by,
+            ) {
+                Ok(id) => {
+                    let _ = ctx.refresh.send(());
+                    ack(true, id)
+                }
+                Err(e) => ack(false, e),
+            }
+        }
+    }
+}
+
+/// A launchd agent definition that runs `exe daemon` at login and keeps it
+/// alive. `path` becomes the agent's PATH, so hooks find `gh`, `claude`, etc.
+pub fn launchd_plist(exe: &Path, path: &str, log_dir: &Path) -> String {
+    fn esc(s: &str) -> String {
+        s.replace('&', "&amp;")
+            .replace('<', "&lt;")
+            .replace('>', "&gt;")
+    }
+    let exe = esc(&exe.display().to_string());
+    let out = esc(&log_dir.join("daemon.out.log").display().to_string());
+    let err = esc(&log_dir.join("daemon.err.log").display().to_string());
+    let path = esc(path);
+    format!(
+        r#"<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+  <key>Label</key>
+  <string>{LAUNCHD_LABEL}</string>
+  <key>ProgramArguments</key>
+  <array>
+    <string>{exe}</string>
+    <string>daemon</string>
+  </array>
+  <key>EnvironmentVariables</key>
+  <dict>
+    <key>PATH</key>
+    <string>{path}</string>
+  </dict>
+  <key>RunAtLoad</key>
+  <true/>
+  <key>KeepAlive</key>
+  <true/>
+  <key>ProcessType</key>
+  <string>Background</string>
+  <key>StandardOutPath</key>
+  <string>{out}</string>
+  <key>StandardErrorPath</key>
+  <string>{err}</string>
+</dict>
+</plist>
+"#
+    )
+}
+
+pub const LAUNCHD_LABEL: &str = "io.github.edv4h.gh-review-watcher";
+
+#[cfg(test)]
+mod tests;
