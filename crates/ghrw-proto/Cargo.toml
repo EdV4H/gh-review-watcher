@@ -1,0 +1,9 @@
+[package]
+name = "ghrw-proto"
+description = "Messages between the gh-review-watcher daemon and its clients (TUI, GUI)"
+version.workspace = true
+edition.workspace = true
+
+[dependencies]
+serde.workspace = true
+serde_json.workspace = true

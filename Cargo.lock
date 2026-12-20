@@ -273,6 +273,7 @@ version = "0.1.0"
 dependencies = [
  "chrono",
  "dirs",
+ "ghrw-proto",
  "globset",
  "regex",
  "rusqlite",
@@ -283,12 +284,32 @@ dependencies = [
 ]
 
 [[package]]
+name = "ghrw-daemon"
+version = "0.1.0"
+dependencies = [
+ "chrono",
+ "ghrw-core",
+ "ghrw-proto",
+ "tokio",
+]
+
+[[package]]
+name = "ghrw-proto"
+version = "0.1.0"
+dependencies = [
+ "serde",
+ "serde_json",
+]
+
+[[package]]
 name = "ghrw-tui"
 version = "0.1.0"
 dependencies = [
  "chrono",
  "crossterm",
  "ghrw-core",
+ "ghrw-daemon",
+ "ghrw-proto",
  "ratatui",
  "tokio",
 ]

@@ -1,0 +1,11 @@
+[package]
+name = "ghrw-daemon"
+description = "gh-review-watcher daemon: polls, runs hooks once, and serves clients over a Unix socket"
+version.workspace = true
+edition.workspace = true
+
+[dependencies]
+ghrw-core.workspace = true
+ghrw-proto.workspace = true
+tokio.workspace = true
+chrono.workspace = true

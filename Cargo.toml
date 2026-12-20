@@ -1,13 +1,15 @@
 [workspace]
 resolver = "2"
-members = ["crates/ghrw-core", "crates/ghrw-tui"]
+members = ["crates/ghrw-proto", "crates/ghrw-core", "crates/ghrw-daemon", "crates/ghrw-tui"]
 
 [workspace.package]
 version = "0.1.0"
 edition = "2021"
 
 [workspace.dependencies]
+ghrw-proto = { path = "crates/ghrw-proto" }
 ghrw-core = { path = "crates/ghrw-core" }
+ghrw-daemon = { path = "crates/ghrw-daemon" }
 ratatui = "0.29"
 crossterm = "0.28"
 tokio = { version = "1", features = ["full"] }

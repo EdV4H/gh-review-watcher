@@ -2,7 +2,7 @@ use crate::action;
 use crate::config::Config;
 use crate::github::{self, PullRequest};
 use crate::log::log;
-use crate::poll::{HookRun, WatchState};
+use crate::poll::{HookRun, StatusChange, WatchState};
 use crate::rules::{self, RulesFileWatch};
 use crate::status;
 use crate::store::{self, AutoAction, Store};
@@ -20,6 +20,11 @@ pub struct Snapshot {
     pub warnings: Vec<String>,
     /// Recent things automation did on its own, newest first.
     pub auto_actions: Vec<AutoAction>,
+    /// What this poll found: PRs newly requested/assigned, PRs that left that
+    /// set, and status changes. Empty on the first poll.
+    pub new_prs: Vec<PullRequest>,
+    pub removed: Vec<PullRequest>,
+    pub changes: Vec<StatusChange>,
 }
 
 pub enum WatcherEvent {
@@ -121,6 +126,9 @@ pub fn spawn_watcher(
                         prs,
                         warnings,
                         auto_actions,
+                        new_prs: state.last_new.clone(),
+                        removed: state.last_removed.clone(),
+                        changes: state.last_changes.clone(),
                     }));
                 }
                 Err(e) => {
