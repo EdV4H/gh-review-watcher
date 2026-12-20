@@ -231,17 +231,26 @@ dependencies = [
 ]
 
 [[package]]
-name = "gh-review-watcher"
+name = "ghrw-core"
 version = "0.1.0"
 dependencies = [
  "chrono",
- "crossterm",
  "dirs",
- "ratatui",
  "serde",
  "serde_json",
  "tokio",
  "toml",
+]
+
+[[package]]
+name = "ghrw-tui"
+version = "0.1.0"
+dependencies = [
+ "chrono",
+ "crossterm",
+ "ghrw-core",
+ "ratatui",
+ "tokio",
 ]
 
 [[package]]

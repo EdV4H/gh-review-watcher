@@ -1,5 +1,5 @@
-use crate::github::PullRequest;
 use chrono::{Local, DateTime, Utc};
+use ghrw_core::github::PullRequest;
 
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub enum Filter {

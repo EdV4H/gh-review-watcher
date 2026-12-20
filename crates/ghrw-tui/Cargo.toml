@@ -1,0 +1,16 @@
+[package]
+name = "ghrw-tui"
+description = "Terminal UI for gh-review-watcher"
+version.workspace = true
+edition.workspace = true
+
+[[bin]]
+name = "gh-review-watcher"
+path = "src/main.rs"
+
+[dependencies]
+ghrw-core.workspace = true
+ratatui.workspace = true
+crossterm.workspace = true
+tokio.workspace = true
+chrono.workspace = true

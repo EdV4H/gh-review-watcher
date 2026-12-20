@@ -1,5 +1,5 @@
 use crate::app::App;
-use crate::github::PrKind;
+use ghrw_core::github::PrKind;
 use ratatui::{
     layout::{Constraint, Direction, Layout, Rect},
     style::{Color, Modifier, Style},

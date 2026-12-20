@@ -1,0 +1,13 @@
+//! UI-independent core of gh-review-watcher.
+//!
+//! Fetches PRs through the `gh` CLI, loads the config, expands hook templates,
+//! decides which hooks a poll should run ([`poll`]), and drives the polling
+//! loop ([`watcher`]). Frontends such as the TUI only render what this crate
+//! reports and send user actions back.
+
+pub mod action;
+pub mod config;
+pub mod github;
+pub mod log;
+pub mod poll;
+pub mod watcher;
