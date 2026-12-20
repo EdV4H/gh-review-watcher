@@ -1,0 +1,585 @@
+//! PR model and fetching through the local `gh` CLI.
+//!
+//! One poll is one GraphQL request ([`fetch_prs`]) with four searches: review
+//! requests, PRs the viewer already reviewed, the viewer's own PRs, and PRs
+//! assigned to the viewer. The raw response is turned into [`PullRequest`]s by
+//! [`parse_response`], which is pure so it can be tested with fixtures.
+
+use crate::log::log;
+use crate::status::{self, Status};
+use serde::Deserialize;
+use std::collections::HashMap;
+use std::process::Command;
+use std::sync::OnceLock;
+
+/// Which side of the PR the viewer is on. Every view splits by this first.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash)]
+pub enum PrKind {
+    /// Someone else's PR that the viewer was asked to review or has reviewed.
+    #[default]
+    Review,
+    /// The viewer's own PR.
+    Mine,
+    /// Someone else's PR that is only assigned to the viewer.
+    Assignee,
+}
+
+impl PrKind {
+    pub fn label(&self) -> &'static str {
+        match self {
+            PrKind::Review => "Review",
+            PrKind::Mine => "Mine",
+            PrKind::Assignee => "Assignee",
+        }
+    }
+
+    /// Stable id for configs and hook templates (`{kind}`).
+    pub fn id(&self) -> &'static str {
+        match self {
+            PrKind::Review => "review",
+            PrKind::Mine => "mine",
+            PrKind::Assignee => "assigned",
+        }
+    }
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, Hash)]
+pub struct PullRequest {
+    pub repository: RepoInfo,
+    pub number: u64,
+    pub title: String,
+    pub author: AuthorInfo,
+    pub updated_at: String,
+    pub url: String,
+    pub labels: Vec<LabelInfo>,
+    pub kind: PrKind,
+    /// A review is currently requested from the viewer (directly or via a team).
+    pub review_requested: bool,
+    /// The viewer is an assignee.
+    pub assigned: bool,
+    /// Derived state; `None` for PRs that are only assigned.
+    pub status: Option<Status>,
+    pub detail: PrDetail,
+}
+
+/// Raw facts about a PR that [`status::classify`] decides from.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Hash)]
+pub struct PrDetail {
+    pub is_draft: bool,
+    pub head_sha: String,
+    /// `MERGEABLE`, `CONFLICTING` or `UNKNOWN`.
+    pub mergeable: String,
+    /// `APPROVED`, `CHANGES_REQUESTED`, `REVIEW_REQUIRED`, or `None` when the
+    /// base branch requires no review.
+    pub review_decision: Option<String>,
+    /// Rollup of the head commit's checks: `SUCCESS`, `FAILURE`, `ERROR`,
+    /// `PENDING`, `EXPECTED`, or `None` when there are no checks.
+    pub ci: Option<String>,
+    /// Latest review per reviewer.
+    pub reviews: Vec<Review>,
+    pub threads: Vec<Thread>,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, Hash)]
+pub struct Review {
+    pub author: String,
+    /// `APPROVED`, `CHANGES_REQUESTED`, `COMMENTED`, `DISMISSED` or `PENDING`.
+    pub state: String,
+    pub submitted_at: Option<String>,
+    /// The commit the review was made on.
+    pub commit: Option<String>,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, Hash)]
+pub struct Thread {
+    pub resolved: bool,
+    /// Author of the last comment, if it still exists.
+    pub last_author: Option<String>,
+}
+
+#[derive(Debug, Clone, Default, Deserialize, PartialEq, Eq, Hash)]
+pub struct RepoInfo {
+    #[serde(rename = "nameWithOwner")]
+    pub name_with_owner: String,
+}
+
+#[derive(Debug, Clone, Default, Deserialize, PartialEq, Eq, Hash)]
+pub struct AuthorInfo {
+    pub login: String,
+}
+
+#[derive(Debug, Clone, Default, Deserialize, PartialEq, Eq, Hash)]
+pub struct LabelInfo {
+    pub name: String,
+    #[serde(default)]
+    pub color: String,
+}
+
+impl PullRequest {
+    pub fn repo(&self) -> &str {
+        &self.repository.name_with_owner
+    }
+
+    pub fn author(&self) -> &str {
+        &self.author.login
+    }
+
+    /// Format updatedAt for display (truncate to minutes)
+    pub fn updated_short(&self) -> &str {
+        if self.updated_at.len() >= 16 {
+            &self.updated_at[..16]
+        } else {
+            &self.updated_at
+        }
+    }
+
+    /// Format labels as comma-separated string
+    pub fn labels_str(&self) -> String {
+        self.labels
+            .iter()
+            .map(|l| l.name.as_str())
+            .collect::<Vec<_>>()
+            .join(", ")
+    }
+
+    /// Whether the PR is in the set the original watcher tracked: review
+    /// requests plus assigned PRs. Hooks keep using this set so that adding
+    /// the viewer's own and already-reviewed PRs to the list does not change
+    /// when `on_new_pr`, `on_poll` and `on_remove` fire.
+    pub fn in_hook_scope(&self) -> bool {
+        self.review_requested || self.assigned
+    }
+}
+
+// ---------------------------------------------------------------------------
+// GraphQL response
+
+const QUERY: &str = include_str!("prs.graphql");
+
+/// Search queries for one viewer, in the order the response is merged.
+pub fn search_queries(login: &str) -> [(&'static str, String); 4] {
+    let base = "is:open is:pr archived:false sort:updated-desc";
+    [
+        ("requested", format!("{base} review-requested:{login}")),
+        (
+            "reviewed",
+            format!("{base} reviewed-by:{login} -author:{login}"),
+        ),
+        ("mine", format!("{base} author:{login}")),
+        ("assigned", format!("{base} assignee:{login}")),
+    ]
+}
+
+#[derive(Debug, Deserialize)]
+struct Response {
+    data: Option<Data>,
+    #[serde(default)]
+    errors: Vec<GqlError>,
+}
+
+#[derive(Debug, Deserialize)]
+struct GqlError {
+    message: String,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct Data {
+    rate_limit: Option<RateLimit>,
+    requested: SearchResult,
+    reviewed: SearchResult,
+    mine: SearchResult,
+    assigned: SearchResult,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RateLimit {
+    pub cost: u32,
+    pub remaining: u32,
+    #[serde(default)]
+    pub reset_at: String,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct SearchResult {
+    issue_count: u64,
+    // Search can in theory return non-PR nodes, which come back as `{}`.
+    nodes: Vec<Option<RawPr>>,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct RawPr {
+    number: Option<u64>,
+    #[serde(default)]
+    title: String,
+    #[serde(default)]
+    url: String,
+    #[serde(default)]
+    updated_at: String,
+    #[serde(default)]
+    is_draft: bool,
+    #[serde(default)]
+    head_ref_oid: String,
+    #[serde(default)]
+    mergeable: String,
+    review_decision: Option<String>,
+    author: Option<AuthorInfo>,
+    repository: Option<RepoInfo>,
+    labels: Option<Nodes<LabelInfo>>,
+    latest_reviews: Option<Nodes<RawReview>>,
+    review_threads: Option<Nodes<RawThread>>,
+    commits: Option<Nodes<RawCommitNode>>,
+}
+
+#[derive(Debug, Deserialize)]
+struct Nodes<T> {
+    #[serde(default = "Vec::new")]
+    nodes: Vec<Option<T>>,
+}
+
+impl<T> Nodes<T> {
+    fn into_vec(self) -> Vec<T> {
+        self.nodes.into_iter().flatten().collect()
+    }
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct RawReview {
+    author: Option<AuthorInfo>,
+    #[serde(default)]
+    state: String,
+    submitted_at: Option<String>,
+    commit: Option<RawOid>,
+}
+
+#[derive(Debug, Deserialize)]
+struct RawOid {
+    oid: String,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct RawThread {
+    #[serde(default)]
+    is_resolved: bool,
+    comments: Option<Nodes<RawComment>>,
+}
+
+#[derive(Debug, Deserialize)]
+struct RawComment {
+    author: Option<AuthorInfo>,
+}
+
+#[derive(Debug, Deserialize)]
+struct RawCommitNode {
+    commit: RawCommit,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct RawCommit {
+    status_check_rollup: Option<RawRollup>,
+}
+
+#[derive(Debug, Deserialize)]
+struct RawRollup {
+    state: String,
+}
+
+impl RawPr {
+    fn into_pr(self) -> Option<PullRequest> {
+        let number = self.number?;
+        let repository = self.repository?;
+        let ci = self
+            .commits
+            .and_then(|c| c.into_vec().pop())
+            .and_then(|c| c.commit.status_check_rollup)
+            .map(|r| r.state);
+        let reviews = self
+            .latest_reviews
+            .map(Nodes::into_vec)
+            .unwrap_or_default()
+            .into_iter()
+            .map(|r| Review {
+                author: r.author.map(|a| a.login).unwrap_or_default(),
+                state: r.state,
+                submitted_at: r.submitted_at,
+                commit: r.commit.map(|c| c.oid),
+            })
+            .collect();
+        let threads = self
+            .review_threads
+            .map(Nodes::into_vec)
+            .unwrap_or_default()
+            .into_iter()
+            .map(|t| Thread {
+                resolved: t.is_resolved,
+                last_author: t
+                    .comments
+                    .and_then(|c| c.into_vec().pop())
+                    .and_then(|c| c.author)
+                    .map(|a| a.login),
+            })
+            .collect();
+        Some(PullRequest {
+            repository,
+            number,
+            title: self.title,
+            // Deleted accounts come back as a null author.
+            author: self.author.unwrap_or(AuthorInfo {
+                login: "ghost".to_string(),
+            }),
+            updated_at: self.updated_at,
+            url: self.url,
+            labels: self.labels.map(Nodes::into_vec).unwrap_or_default(),
+            kind: PrKind::Review,
+            review_requested: false,
+            assigned: false,
+            status: None,
+            detail: PrDetail {
+                is_draft: self.is_draft,
+                head_sha: self.head_ref_oid,
+                mergeable: self.mergeable,
+                review_decision: self.review_decision,
+                ci,
+                reviews,
+                threads,
+            },
+        })
+    }
+}
+
+/// A parsed poll: the merged PR list and the rate limit it reported.
+#[derive(Debug)]
+pub struct Fetched {
+    pub prs: Vec<PullRequest>,
+    pub rate_limit: Option<RateLimit>,
+    /// Searches that matched more PRs than one page holds: `(name, total)`.
+    pub truncated: Vec<(&'static str, u64)>,
+}
+
+/// Turn the raw GraphQL response into PRs for `login`.
+///
+/// A PR found by several searches appears once. Its kind is `Mine` when the
+/// viewer wrote it, `Review` when a review is requested from the viewer or the
+/// viewer reviewed it, and `Assignee` otherwise.
+pub fn parse_response(json: &str, login: &str) -> Result<Fetched, String> {
+    let resp: Response =
+        serde_json::from_str(json).map_err(|e| format!("Failed to parse GraphQL JSON: {e}"))?;
+    if !resp.errors.is_empty() {
+        let msgs: Vec<&str> = resp.errors.iter().map(|e| e.message.as_str()).collect();
+        return Err(format!("GraphQL error: {}", msgs.join("; ")));
+    }
+    let data = resp.data.ok_or("GraphQL response has no data")?;
+
+    let mut order: Vec<(String, u64)> = Vec::new();
+    let mut by_key: HashMap<(String, u64), PullRequest> = HashMap::new();
+    let mut truncated = Vec::new();
+
+    let searches = [
+        ("requested", data.requested),
+        ("reviewed", data.reviewed),
+        ("mine", data.mine),
+        ("assigned", data.assigned),
+    ];
+    for (name, result) in searches {
+        let total = result.issue_count;
+        let mut count = 0u64;
+        for raw in result.nodes.into_iter().flatten() {
+            let Some(pr) = raw.into_pr() else { continue };
+            count += 1;
+            let key = (pr.repo().to_string(), pr.number);
+            let entry = by_key.entry(key.clone()).or_insert_with(|| {
+                order.push(key);
+                pr
+            });
+            match name {
+                "requested" => entry.review_requested = true,
+                "assigned" => entry.assigned = true,
+                _ => {}
+            }
+        }
+        if total > count {
+            truncated.push((name, total));
+        }
+    }
+
+    let prs = order
+        .into_iter()
+        .filter_map(|k| by_key.remove(&k))
+        .map(|mut pr| {
+            pr.kind = if pr.author().eq_ignore_ascii_case(login) {
+                PrKind::Mine
+            } else if pr.review_requested || has_review_by(&pr, login) {
+                PrKind::Review
+            } else {
+                PrKind::Assignee
+            };
+            pr.status = status::classify(&pr, login);
+            pr
+        })
+        .collect();
+
+    Ok(Fetched {
+        prs,
+        rate_limit: data.rate_limit,
+        truncated,
+    })
+}
+
+fn has_review_by(pr: &PullRequest, login: &str) -> bool {
+    pr.detail
+        .reviews
+        .iter()
+        .any(|r| r.author.eq_ignore_ascii_case(login))
+}
+
+// ---------------------------------------------------------------------------
+// gh calls
+
+fn run_gh(args: &[&str]) -> Result<String, String> {
+    let output = Command::new("gh")
+        .args(args)
+        .output()
+        .map_err(|e| format!("Failed to run gh: {e}"))?;
+    if !output.status.success() {
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        return Err(format!("gh command failed: {stderr}"));
+    }
+    Ok(String::from_utf8_lossy(&output.stdout).into_owned())
+}
+
+/// The authenticated user's login, looked up once per process.
+pub fn viewer_login() -> Result<String, String> {
+    static LOGIN: OnceLock<String> = OnceLock::new();
+    if let Some(login) = LOGIN.get() {
+        return Ok(login.clone());
+    }
+    let login = run_gh(&["api", "user", "--jq", ".login"])?
+        .trim()
+        .to_string();
+    if login.is_empty() {
+        return Err("gh api user returned no login".to_string());
+    }
+    Ok(LOGIN.get_or_init(|| login).clone())
+}
+
+/// Fetch every PR the watcher shows, with statuses, in one GraphQL request.
+pub fn fetch_prs() -> Result<Vec<PullRequest>, String> {
+    let login = viewer_login()?;
+    let queries = search_queries(&login);
+    let mut args: Vec<String> = vec![
+        "api".into(),
+        "graphql".into(),
+        "-f".into(),
+        format!("query={QUERY}"),
+    ];
+    for (name, q) in &queries {
+        args.push("-f".into());
+        args.push(format!("{name}={q}"));
+    }
+    let argv: Vec<&str> = args.iter().map(String::as_str).collect();
+    let json = run_gh(&argv)?;
+    let fetched = parse_response(&json, &login)?;
+    if let Some(rl) = &fetched.rate_limit {
+        log(&format!(
+            "GraphQL cost={} remaining={} reset={}",
+            rl.cost, rl.remaining, rl.reset_at
+        ));
+    }
+    for (name, total) in &fetched.truncated {
+        log(&format!(
+            "Search '{name}' matched {total} PRs; only the 50 most recently updated are shown"
+        ));
+    }
+    Ok(fetched.prs)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const FIXTURE: &str = include_str!("fixture.json");
+
+    fn parsed() -> Vec<PullRequest> {
+        parse_response(FIXTURE, "me").unwrap().prs
+    }
+
+    fn find(prs: &[PullRequest], n: u64) -> &PullRequest {
+        prs.iter().find(|p| p.number == n).unwrap()
+    }
+
+    #[test]
+    fn merges_searches_without_duplicates() {
+        let prs = parsed();
+        let numbers: Vec<u64> = prs.iter().map(|p| p.number).collect();
+        assert_eq!(numbers, vec![1, 2, 3, 4]);
+    }
+
+    #[test]
+    fn decides_kind_and_flags() {
+        let prs = parsed();
+        let p1 = find(&prs, 1);
+        assert_eq!(p1.kind, PrKind::Review);
+        assert!(
+            p1.review_requested && p1.assigned,
+            "#1 is requested and assigned"
+        );
+        let p2 = find(&prs, 2);
+        assert_eq!(p2.kind, PrKind::Review);
+        assert!(!p2.review_requested, "#2 was only found as reviewed");
+        assert_eq!(find(&prs, 3).kind, PrKind::Mine);
+        assert_eq!(find(&prs, 4).kind, PrKind::Assignee);
+        assert!(!find(&prs, 2).in_hook_scope());
+        assert!(!find(&prs, 3).in_hook_scope());
+        assert!(find(&prs, 4).in_hook_scope());
+    }
+
+    #[test]
+    fn reads_detail_fields() {
+        let prs = parsed();
+        let p3 = find(&prs, 3);
+        assert_eq!(p3.detail.ci.as_deref(), Some("FAILURE"));
+        assert_eq!(p3.detail.threads.len(), 1);
+        assert_eq!(p3.detail.threads[0].last_author.as_deref(), Some("bob"));
+        let p2 = find(&prs, 2);
+        assert_eq!(p2.detail.reviews[0].commit.as_deref(), Some("aaa"));
+        assert_eq!(find(&prs, 1).labels[0].name, "yolo");
+    }
+
+    #[test]
+    fn assigns_statuses() {
+        let prs = parsed();
+        assert_eq!(find(&prs, 1).status, Some(Status::New));
+        assert_eq!(find(&prs, 2).status, Some(Status::WaitingAuthor));
+        assert_eq!(find(&prs, 3).status, Some(Status::CiFailed));
+        assert_eq!(find(&prs, 4).status, None);
+    }
+
+    #[test]
+    fn reports_truncated_searches_and_rate_limit() {
+        let f = parse_response(FIXTURE, "me").unwrap();
+        assert_eq!(f.truncated, vec![("reviewed", 120)]);
+        assert_eq!(f.rate_limit.unwrap().cost, 3);
+    }
+
+    #[test]
+    fn graphql_errors_are_returned() {
+        let err =
+            parse_response(r#"{"data":null,"errors":[{"message":"boom"}]}"#, "me").unwrap_err();
+        assert!(err.contains("boom"), "{err}");
+    }
+
+    #[test]
+    fn search_queries_use_login() {
+        let q = search_queries("me");
+        assert!(q[0].1.contains("review-requested:me"));
+        assert!(q[1].1.contains("reviewed-by:me -author:me"));
+        assert!(q[2].1.contains("author:me"));
+        assert!(q[3].1.contains("assignee:me"));
+    }
+}

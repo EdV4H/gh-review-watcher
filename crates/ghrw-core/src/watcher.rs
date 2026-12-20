@@ -27,7 +27,7 @@ pub fn spawn_watcher(config: Config, tx: mpsc::UnboundedSender<WatcherEvent>) {
         let mut state = WatchState::new();
 
         loop {
-            match tokio::task::spawn_blocking(github::fetch_review_requests).await {
+            match tokio::task::spawn_blocking(github::fetch_prs).await {
                 Ok(Ok(prs)) => {
                     let plan = state.observe(&prs, &config);
                     run_hooks(plan.on_new_pr);

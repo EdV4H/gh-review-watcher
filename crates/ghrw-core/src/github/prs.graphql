@@ -1,0 +1,87 @@
+query Prs($requested: String!, $reviewed: String!, $mine: String!, $assigned: String!) {
+  rateLimit {
+    cost
+    remaining
+    resetAt
+  }
+  requested: search(type: ISSUE, first: 50, query: $requested) {
+    issueCount
+    nodes {
+      ...Pr
+    }
+  }
+  reviewed: search(type: ISSUE, first: 50, query: $reviewed) {
+    issueCount
+    nodes {
+      ...Pr
+    }
+  }
+  mine: search(type: ISSUE, first: 50, query: $mine) {
+    issueCount
+    nodes {
+      ...Pr
+    }
+  }
+  assigned: search(type: ISSUE, first: 50, query: $assigned) {
+    issueCount
+    nodes {
+      ...Pr
+    }
+  }
+}
+
+fragment Pr on PullRequest {
+  number
+  title
+  url
+  updatedAt
+  isDraft
+  headRefOid
+  mergeable
+  reviewDecision
+  author {
+    login
+  }
+  repository {
+    nameWithOwner
+  }
+  labels(first: 20) {
+    nodes {
+      name
+      color
+    }
+  }
+  latestReviews(first: 20) {
+    nodes {
+      author {
+        login
+      }
+      state
+      submittedAt
+      commit {
+        oid
+      }
+    }
+  }
+  reviewThreads(first: 30) {
+    nodes {
+      isResolved
+      comments(last: 1) {
+        nodes {
+          author {
+            login
+          }
+        }
+      }
+    }
+  }
+  commits(last: 1) {
+    nodes {
+      commit {
+        statusCheckRollup {
+          state
+        }
+      }
+    }
+  }
+}

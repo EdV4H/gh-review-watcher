@@ -3,7 +3,7 @@
 //! tested without `gh` or a terminal.
 
 use crate::config::Config;
-use crate::github::{PrKind, PullRequest};
+use crate::github::PullRequest;
 use crate::log::log;
 use std::collections::{HashMap, HashSet};
 
@@ -64,8 +64,18 @@ impl WatchState {
     ///
     /// The first poll only seeds the known set and runs nothing, so PRs that
     /// were already open when the app started do not fire `on_new_pr`.
-    pub fn observe(&mut self, prs: &[PullRequest], config: &Config) -> HookPlan {
+    ///
+    /// Only PRs in the hook scope ([`PullRequest::in_hook_scope`]: review
+    /// requests and assigned PRs) count here, so the viewer's own PRs and PRs
+    /// already reviewed never fire these hooks.
+    pub fn observe(&mut self, all_prs: &[PullRequest], config: &Config) -> HookPlan {
         let mut plan = HookPlan::default();
+        let scoped: Vec<PullRequest> = all_prs
+            .iter()
+            .filter(|pr| pr.in_hook_scope())
+            .cloned()
+            .collect();
+        let prs: &[PullRequest] = &scoped;
 
         if self.first_run {
             log(&format!(
@@ -93,10 +103,10 @@ impl WatchState {
         if !new_prs.is_empty() {
             let review_new: Vec<&PullRequest> = new_prs
                 .into_iter()
-                .filter(|pr| pr.kind != PrKind::Assignee)
+                .filter(|pr| pr.review_requested)
                 .collect();
             if review_new.is_empty() {
-                log("Skipping hooks: all new PRs are Assignee kind");
+                log("Skipping hooks: no new PR has a review request");
             } else {
                 log(&format!(
                     "Running {} hooks for {} new PRs",
@@ -117,7 +127,9 @@ impl WatchState {
         // Only update known_prs when the API returns results. An empty response
         // likely means a transient API failure, and resetting known_prs would
         // cause all PRs to be re-detected as "new" on the next successful poll.
-        if !current_ids.is_empty() {
+        // The check uses the whole list: when it has the viewer's own or
+        // reviewed PRs, the API answered and an empty scope is real.
+        if !all_prs.is_empty() {
             if !config.on_remove.is_empty() {
                 let removed: Vec<&PullRequest> = self
                     .known_prs
@@ -146,12 +158,10 @@ impl WatchState {
             log("Skipping known_prs update: empty API response");
         }
 
-        // on_poll: every Review PR, once per PR per hook.
+        // on_poll: every requested PR, once per PR per hook.
         if !config.on_poll.is_empty() {
-            let review_prs: Vec<&PullRequest> = prs
-                .iter()
-                .filter(|pr| pr.kind != PrKind::Assignee)
-                .collect();
+            let review_prs: Vec<&PullRequest> =
+                prs.iter().filter(|pr| pr.review_requested).collect();
             for pr in &review_prs {
                 for act in &config.on_poll {
                     let key = (pr.repo().to_string(), pr.number, act.name.clone());
@@ -185,8 +195,10 @@ impl WatchState {
 mod tests {
     use super::*;
     use crate::config::ActionCommand;
-    use crate::github::{AuthorInfo, RepoInfo};
+    use crate::github::{AuthorInfo, PrKind, RepoInfo};
 
+    /// `Review` stands for a requested PR, `Assignee` for an assigned one and
+    /// `Mine` for the viewer's own PR (outside the hook scope).
     fn pr(repo: &str, number: u64, kind: PrKind) -> PullRequest {
         PullRequest {
             repository: RepoInfo {
@@ -199,8 +211,10 @@ mod tests {
             },
             updated_at: "2026-12-20T00:00:00Z".to_string(),
             url: format!("https://github.com/{repo}/pull/{number}"),
-            labels: vec![],
             kind,
+            review_requested: kind == PrKind::Review,
+            assigned: kind == PrKind::Assignee,
+            ..PullRequest::default()
         }
     }
 
@@ -309,5 +323,31 @@ mod tests {
         assert_eq!(numbers(&st.observe(&one, &cfg).on_poll), vec![1]);
         st.observe(&two, &cfg);
         assert_eq!(numbers(&st.observe(&one, &cfg).on_poll), vec![1]);
+    }
+
+    #[test]
+    fn prs_outside_hook_scope_never_fire_hooks() {
+        let cfg = config(&["new"], &["rm"], &["p"]);
+        let mut st = WatchState::new();
+        let mut reviewed = pr("o/r", 3, PrKind::Review);
+        reviewed.review_requested = false;
+        st.observe(&[pr("o/r", 1, PrKind::Review)], &cfg);
+        let all = [
+            pr("o/r", 1, PrKind::Review),
+            pr("o/r", 2, PrKind::Mine),
+            reviewed.clone(),
+        ];
+        let plan = st.observe(&all, &cfg);
+        assert!(
+            plan.on_new_pr.is_empty(),
+            "own and reviewed PRs are not new requests"
+        );
+        assert_eq!(numbers(&plan.on_poll), vec![1]);
+        // #1's request is fulfilled: it stays in the list as reviewed, which
+        // fires on_remove just like the original watcher.
+        let mut done = pr("o/r", 1, PrKind::Review);
+        done.review_requested = false;
+        let plan = st.observe(&[done, pr("o/r", 2, PrKind::Mine), reviewed], &cfg);
+        assert_eq!(numbers(&plan.on_remove), vec![1]);
     }
 }
