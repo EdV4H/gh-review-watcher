@@ -147,6 +147,9 @@ impl Store {
                         .collect(),
                     kind: kind_from_id(&kind),
                     status: status.as_deref().and_then(Status::from_id),
+                    policy: None,
+                    rule: None,
+                    verdict: None,
                     detail: PrDetail {
                         head_sha: r.get(8)?,
                         ..PrDetail::default()
@@ -328,6 +331,7 @@ mod tests {
                 head_sha: format!("sha{number}"),
                 ..PrDetail::default()
             },
+            ..PullRequest::default()
         }
     }
 

@@ -1,0 +1,68 @@
+# ~/.config/gh-review-watcher/rules.toml
+#
+# レビュー依頼された PR ごとに、自動化の方針（policy）を決めるルール。
+#   ask                  … レポートを出して、どうするか聞く（標準）
+#   comment_only         … 指摘があればまとめコメントを投稿し、Approve するかは聞く
+#   comment_then_approve … 指摘があればまとめコメントを投稿。must が無ければ Approve、
+#                          must があれば直るのを待って Approve
+#   approve_always       … must があっても Approve
+#
+# 同じ表の中の条件は AND、any = [...] の中は OR。
+# guards が最優先（当たったら必ず ask）、次に [[rules]] を上から順に見て最初に当たったもの。
+# review_by を過ぎたルールは黄色で表示する（効き続ける。見直して消すか日付を延ばす）。
+#
+# 使える条件: author, repo（glob）, labels, title（正規表現）, draft, paths（変更ファイルの glob）
+
+[defaults]
+policy = "ask"
+
+[[guards]]
+id = "release-pr"
+author = ["wevot[bot]"]
+note = "レビュー後も head が伸びるので、Approve はレビューした commit に固定して毎回聞く"
+
+[[guards]]
+id = "draft"
+draft = true
+
+[[rules]]
+id = "takuya-vitality" # 旧 例外 A（2026-12-14）
+author = ["takuya-0826"]
+title = "バイタリティ|(?i)vitality"
+policy = "approve_always"
+review_by = 2027-01-15
+
+[[rules]]
+id = "takuya-all" # 旧 例外 E（2026-12-16）
+author = ["takuya-0826"]
+policy = "comment_then_approve"
+review_by = 2027-01-15
+
+[[rules]]
+id = "ryoochi-all" # 旧 例外 C（2026-12-16）
+author = ["ryoochi0112"]
+policy = "comment_then_approve"
+review_by = 2027-01-15
+
+[[rules]]
+id = "alchemy" # 旧 例外 B（2026-12-15）
+any = [
+  { paths = ["**/core-alchemy/**", "apps/alchemy/**"] },
+  { title = "(?i)alchemy" },
+]
+policy = "comment_then_approve"
+review_by = 2027-01-15
+
+[[rules]]
+id = "marker-oni" # 旧 例外 D（2026-12-16）
+any = [
+  { paths = ["**/core-marker-oni/**"] },
+  { title = "(?i)marker.?oni|マーカー鬼" },
+]
+policy = "comment_then_approve"
+review_by = 2027-01-15
+
+[[rules]]
+id = "yolo-label" # これまでの yolo ラベル（/yolo-review）
+labels = ["yolo"]
+policy = "comment_then_approve"

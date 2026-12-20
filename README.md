@@ -24,7 +24,7 @@ GitHub上の自分に関係するPR（レビュー依頼・レビュー済み・
 | `j` / `k` | 上下移動 |
 | `Enter` | 選択PRのアクション実行 (`[on_select]`) |
 | `a` | 手動アクションメニューを開く (`[[actions]]`) |
-| `r` | 手動リフレッシュ |
+| `r` | 今すぐ取り直す（フックや状態の保存も通常のポーリングと同じく行う） |
 | `1` / `2` / `3` | タブ切り替え（今やること / レビュー依頼 / 自分の PR） |
 | `Tab` | フィルタ切り替え (All → 24h → 7d) |
 
@@ -78,6 +78,9 @@ command = "printf %s {url} | pbcopy"
 |------|----|------|--------|
 | レビュー | `new` | 新着 | 依頼中で、自分のレビューがまだ無い |
 | レビュー | `rereview` | 再レビュー | 自分のレビューの後に再依頼が来たか、push があった |
+| レビュー | `auto` | 自動進行中 | 新着・再レビューのうち、ルールの方針が `ask` 以外のもの |
+| レビュー | `reviewing` | レビュー中 | 新着・再レビューのうち、Claude の判定ファイルが `"state": "reviewing"` |
+| レビュー | `decide` | 要判断 | 新着・再レビューのうち、今の head に対する Claude の判定が届いている |
 | レビュー | `waiting_author` | 作者待ち | 自分の最新レビューがコメント・変更依頼で、その後 push が無い |
 | レビュー | `approved` | Approve 済み | 自分の最新レビューが Approve で、その後 push が無い |
 | 自分 | `draft` | 下書き | draft |
@@ -87,7 +90,38 @@ command = "printf %s {url} | pbcopy"
 | 自分 | `ready` | マージ待ち | Approve 済みでチェックも通っている（チェックが無い場合も含む） |
 | 自分 | `waiting_review` | レビュー待ち | 上のどれでもない |
 
-アサインだけの PR には状態がありません。上から順に判定し、最初に当たったものになります。
+アサインだけの PR には状態がありません。`auto` / `reviewing` / `decide` は、新着・再レビューをこの順で細かくしたものです。「今やること」タブには新着・再レビュー・要判断・要対応・CI 失敗・コンフリクトが出ます。
+
+### 自動化ルール（rules.toml）
+
+`~/.config/gh-review-watcher/rules.toml`（`config.toml` と同じ場所）で、レビュー依頼ごとの自動化の方針を決めます。ファイルは毎ポーリングで変更を確認して読み直します。読めないときは前のルールのまま動き、画面下に警告を出します。例は [examples/rules.toml](examples/rules.toml) です。
+
+| policy | 動き |
+|--------|------|
+| `ask` | レポートを出して、どうするか聞く（標準） |
+| `comment_only` | 指摘があればまとめコメントを投稿し、Approve するかは聞く |
+| `comment_then_approve` | 指摘があればまとめコメントを投稿。must が無ければ Approve、must があれば直るのを待って Approve |
+| `approve_always` | must があっても Approve |
+
+- 条件は `author`、`repo`（glob）、`labels`、`title`（正規表現）、`draft`、`paths`（変更ファイルの glob。先頭 100 ファイルまで）です。
+- 同じ表の中の条件は AND、`any = [{...}, {...}]` の中は OR です。
+- `[[guards]]` が最優先で、当たったら必ず `ask` になります。次に `[[rules]]` を上から見て、最初に当たったものを使います。どれにも当たらなければ `[defaults] policy` を使います。
+- `review_by = 2027-01-15` を過ぎたルールは、一覧で黄色の `!` 付きになり、画面下にも出ます。ルール自体は効き続けます。
+- ルールが当たるのはレビュー側の PR だけです。自分の PR やアサインだけの PR には当たりません。
+- 方針そのものは表示とフックの絞り込み（`when = { policy = [...] }`）に使います。実際にコメントや Approve をするのはフックのコマンドです。
+
+### Claude の判定ファイル
+
+レビューのフックが `~/.local/state/gh-review-watcher/reviews/<owner>-<repo>-<番号>.json` を書くと、一覧の状態と Verdict 列に反映されます。
+
+```json
+{"state": "done", "reviewed_sha": "<head の SHA>", "must": 1, "want": 2, "nit": 0,
+ "recommend": "comment", "report": "https://..."}
+```
+
+- 始めに `"state": "reviewing"` で書いておくと「レビュー中」、終わったら `"done"`（省略時も done）で「要判断」になります。
+- `reviewed_sha` が今の head と違う判定は古いものとして扱い、要判断にはしません。
+- `must` / `want` / `nit` は件数でも、指摘の配列でもかまいません。
 
 ### フックの種類
 
@@ -125,6 +159,10 @@ when = { kind = ["review"], status = ["rereview"] }
 | `kind` | `review` / `mine` / `assigned` |
 | `status` | 状態の id（上の表） |
 | `prev_status` | 変化する前の状態の id（`on_status_change` 向け） |
+| `policy` | rules.toml の方針（`ask` など） |
+| `rule` | rules.toml のルール・ガードの id |
+
+値は 1 つなら文字列でも書けます（`kind = "review"`）。`status` は `to`、`prev_status` は `from` とも書けます。
 
 知らない値を書くと起動時に警告します（そのままでは一度も当たらないため）。
 
@@ -151,6 +189,8 @@ when = { kind = ["review"], status = ["rereview"] }
 | `{status}` | 状態の id（上の表。アサインだけの PR は空） |
 | `{head_sha}` | head の commit SHA |
 | `{prev_status}` | 変化する前の状態の id（`on_status_change` のみ。ほかは空） |
+| `{policy}` | rules.toml で決まった方針（レビュー側の PR のみ。ほかは空） |
+| `{rule}` | 方針を決めたルール・ガードの id（当たらなければ空） |
 
 ### 設定例
 
@@ -188,7 +228,7 @@ Cargo workspace です。UI に依存しない処理は `ghrw-core` に置き、
 
 | crate | 役割 |
 |-------|------|
-| `crates/ghrw-core` | PR の取得（`github`、`gh api graphql`）、状態の判定（`status`）、設定の読み込み、テンプレート展開とフック実行、ポーリングごとの差分判定（`poll`）、状態の保存（`store`、SQLite）、ポーリングのループ（`watcher`） |
+| `crates/ghrw-core` | PR の取得（`github`、`gh api graphql`）、状態の判定（`status`）、自動化ルール（`rules`）、Claude の判定ファイル（`verdict`）、設定の読み込み、テンプレート展開とフック実行、ポーリングごとの差分判定（`poll`）、状態の保存（`store`、SQLite）、ポーリングのループ（`watcher`） |
 | `crates/ghrw-tui` | TUI（バイナリ名 `gh-review-watcher`） |
 
 ```bash

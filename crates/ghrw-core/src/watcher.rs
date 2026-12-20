@@ -3,13 +3,34 @@ use crate::config::Config;
 use crate::github::{self, PullRequest};
 use crate::log::log;
 use crate::poll::{HookRun, WatchState};
+use crate::rules::{self, RulesFileWatch};
+use crate::status;
 use crate::store::{self, Store};
+use crate::verdict;
+use chrono::Local;
+use std::path::Path;
 use tokio::sync::mpsc;
 use tokio::time::{self, Duration};
 
 pub enum WatcherEvent {
-    Updated(Vec<PullRequest>),
+    /// A successful poll: the PRs, and warnings to show (a broken
+    /// `rules.toml`, rules past their `review_by`).
+    Updated(Vec<PullRequest>, Vec<String>),
     Error(String),
+}
+
+/// Fetch, then apply rules and verdicts and decide final statuses.
+pub fn poll_once(rules: &rules::Rules, reviews_dir: &Path) -> Result<Vec<PullRequest>, String> {
+    let mut prs = github::fetch_prs()?;
+    let login = github::viewer_login()?;
+    rules.apply(&mut prs, Local::now().date_naive());
+    for pr in &mut prs {
+        if pr.kind == github::PrKind::Review {
+            pr.verdict = verdict::load(reviews_dir, pr);
+        }
+        pr.status = status::classify(pr, &login);
+    }
+    Ok(prs)
 }
 
 /// Run a group of hooks on a background thread, in order, without blocking polling.
@@ -47,13 +68,33 @@ fn open_store() -> (Option<Store>, WatchState) {
     }
 }
 
-pub fn spawn_watcher(config: Config, tx: mpsc::UnboundedSender<WatcherEvent>) {
+/// Start polling. Send `()` on the returned channel to poll right away.
+pub fn spawn_watcher(
+    config: Config,
+    tx: mpsc::UnboundedSender<WatcherEvent>,
+) -> mpsc::UnboundedSender<()> {
+    let (refresh_tx, mut refresh_rx) = mpsc::unbounded_channel::<()>();
     tokio::spawn(async move {
         let (mut store, mut state) = open_store();
+        let mut rules_watch = RulesFileWatch::new(rules::rules_path());
+        let reviews_dir = verdict::reviews_dir();
 
         loop {
-            match tokio::task::spawn_blocking(github::fetch_prs).await {
-                Ok(Ok(prs)) => {
+            let mut warnings = Vec::new();
+            if let Err(e) = rules_watch.refresh() {
+                warnings.push(format!(
+                    "rules.toml を読み直せませんでした（前のルールのまま）: {e}"
+                ));
+            }
+            let expired = rules_watch.rules.expired(Local::now().date_naive());
+            if !expired.is_empty() {
+                warnings.push(format!("見直し日を過ぎたルール: {}", expired.join(", ")));
+            }
+            // `gh` blocks; let the runtime move other tasks off this thread.
+            let fetched =
+                tokio::task::block_in_place(|| poll_once(&rules_watch.rules, &reviews_dir));
+            match fetched {
+                Ok(prs) => {
                     let plan = state.observe(&prs, &config);
                     if let Some(store) = store.as_mut() {
                         if let Err(e) = store.save(&state) {
@@ -64,17 +105,21 @@ pub fn spawn_watcher(config: Config, tx: mpsc::UnboundedSender<WatcherEvent>) {
                     run_hooks(plan.on_remove);
                     run_hooks(plan.on_status_change);
                     run_hooks(plan.on_poll);
-                    let _ = tx.send(WatcherEvent::Updated(prs));
-                }
-                Ok(Err(e)) => {
-                    let _ = tx.send(WatcherEvent::Error(e));
+                    let _ = tx.send(WatcherEvent::Updated(prs, warnings));
                 }
                 Err(e) => {
-                    let _ = tx.send(WatcherEvent::Error(format!("Task join error: {e}")));
+                    let _ = tx.send(WatcherEvent::Error(e));
                 }
             }
 
-            time::sleep(Duration::from_secs(config.interval)).await;
+            tokio::select! {
+                _ = time::sleep(Duration::from_secs(config.interval)) => {}
+                Some(()) = refresh_rx.recv() => {
+                    // Collapse several presses into one poll.
+                    while refresh_rx.try_recv().is_ok() {}
+                }
+            }
         }
     });
+    refresh_tx
 }

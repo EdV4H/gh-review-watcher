@@ -25,6 +25,11 @@ pub fn expand_with_prev(template: &str, pr: &PullRequest, prev_status: Option<St
         .replace("{kind}", pr.kind.id())
         .replace("{status}", pr.status.map(|s| s.id()).unwrap_or(""))
         .replace("{head_sha}", &pr.detail.head_sha)
+        .replace("{policy}", pr.policy.map(|p| p.id()).unwrap_or(""))
+        .replace(
+            "{rule}",
+            pr.rule.as_ref().map(|r| r.id.as_str()).unwrap_or(""),
+        )
 }
 
 pub fn run_command(command: &str, pr: &PullRequest) {

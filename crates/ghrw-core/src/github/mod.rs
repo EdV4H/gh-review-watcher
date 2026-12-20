@@ -6,7 +6,9 @@
 //! [`parse_response`], which is pure so it can be tested with fixtures.
 
 use crate::log::log;
+use crate::rules::{Policy, RuleMatch};
 use crate::status::{self, Status};
+use crate::verdict::Verdict;
 use serde::Deserialize;
 use std::collections::HashMap;
 use std::process::Command;
@@ -59,6 +61,12 @@ pub struct PullRequest {
     pub assigned: bool,
     /// Derived state; `None` for PRs that are only assigned.
     pub status: Option<Status>,
+    /// Automation policy from `rules.toml`; `None` outside the review side.
+    pub policy: Option<Policy>,
+    /// The rule or guard that decided `policy`, if any.
+    pub rule: Option<RuleMatch>,
+    /// Claude's latest verdict, if a review hook wrote one.
+    pub verdict: Option<Verdict>,
     pub detail: PrDetail,
 }
 
@@ -78,6 +86,8 @@ pub struct PrDetail {
     /// Latest review per reviewer.
     pub reviews: Vec<Review>,
     pub threads: Vec<Thread>,
+    /// Paths of the first 100 changed files (for rules with `paths`).
+    pub files: Vec<String>,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, Hash)]
@@ -231,7 +241,13 @@ struct RawPr {
     labels: Option<Nodes<LabelInfo>>,
     latest_reviews: Option<Nodes<RawReview>>,
     review_threads: Option<Nodes<RawThread>>,
+    files: Option<Nodes<RawFile>>,
     commits: Option<Nodes<RawCommitNode>>,
+}
+
+#[derive(Debug, Deserialize)]
+struct RawFile {
+    path: String,
 }
 
 #[derive(Debug, Deserialize)]
@@ -340,6 +356,9 @@ impl RawPr {
             review_requested: false,
             assigned: false,
             status: None,
+            policy: None,
+            rule: None,
+            verdict: None,
             detail: PrDetail {
                 is_draft: self.is_draft,
                 head_sha: self.head_ref_oid,
@@ -348,6 +367,13 @@ impl RawPr {
                 ci,
                 reviews,
                 threads,
+                files: self
+                    .files
+                    .map(Nodes::into_vec)
+                    .unwrap_or_default()
+                    .into_iter()
+                    .map(|f| f.path)
+                    .collect(),
             },
         })
     }
@@ -549,6 +575,7 @@ mod tests {
         let p2 = find(&prs, 2);
         assert_eq!(p2.detail.reviews[0].commit.as_deref(), Some("aaa"));
         assert_eq!(find(&prs, 1).labels[0].name, "yolo");
+        assert_eq!(find(&prs, 1).detail.files, vec!["apps/alchemy/src/main.ts"]);
     }
 
     #[test]

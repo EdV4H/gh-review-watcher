@@ -45,6 +45,13 @@
                 }
               }
             ]
+          },
+          "files": {
+            "nodes": [
+              {
+                "path": "apps/alchemy/src/main.ts"
+              }
+            ]
           }
         }
       ]
@@ -95,6 +102,9 @@
                 }
               }
             ]
+          },
+          "files": {
+            "nodes": []
           }
         },
         {}
@@ -150,6 +160,9 @@
                 }
               }
             ]
+          },
+          "files": {
+            "nodes": []
           }
         }
       ]
@@ -194,6 +207,13 @@
                 }
               }
             ]
+          },
+          "files": {
+            "nodes": [
+              {
+                "path": "apps/alchemy/src/main.ts"
+              }
+            ]
           }
         },
         {
@@ -228,6 +248,9 @@
                 }
               }
             ]
+          },
+          "files": {
+            "nodes": []
           }
         }
       ]
