@@ -105,7 +105,7 @@ gh-review-watcher = {
 ### Cargo
 
 ```bash
-cargo install --path .
+cargo install --path crates/ghrw-tui
 ```
 
 ## ビルド
@@ -114,6 +114,19 @@ cargo install --path .
 nix build
 # or
 cargo build --release
+```
+
+## 構成
+
+Cargo workspace です。UI に依存しない処理は `ghrw-core` に置き、各 UI はそれを使います。
+
+| crate | 役割 |
+|-------|------|
+| `crates/ghrw-core` | PR の取得（`gh`）、設定の読み込み、テンプレート展開とフック実行、ポーリングごとの差分判定（`poll`）、ポーリングのループ（`watcher`） |
+| `crates/ghrw-tui` | TUI（バイナリ名 `gh-review-watcher`） |
+
+```bash
+cargo test   # ghrw-core の単体テスト
 ```
 
 ## 前提条件

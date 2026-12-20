@@ -1,6 +1,6 @@
+use crate::log::log;
 use serde::Deserialize;
 use std::fs;
-use std::io::Write;
 use std::path::PathBuf;
 
 #[derive(Debug, Deserialize, Clone)]
@@ -78,17 +78,6 @@ pub fn config_path() -> PathBuf {
         .join("config.toml")
 }
 
-fn log(msg: &str) {
-    if let Ok(mut f) = fs::OpenOptions::new()
-        .create(true)
-        .append(true)
-        .open("/tmp/gh-review-watcher.log")
-    {
-        let now = chrono::Local::now().format("%H:%M:%S");
-        let _ = writeln!(f, "[{now}] {msg}");
-    }
-}
-
 pub fn load_config() -> Config {
     let path = config_path();
     if path.exists() {
@@ -115,5 +104,34 @@ pub fn load_config() -> Config {
     } else {
         log(&format!("Config not found at {}", path.display()));
         Config::default()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn bundled_examples_parse() {
+        for (name, text) in [
+            (
+                "examples/config.toml",
+                include_str!("../../../examples/config.toml"),
+            ),
+            (
+                "config.example.toml",
+                include_str!("../../../config.example.toml"),
+            ),
+        ] {
+            let cfg: Config = toml::from_str(text).unwrap_or_else(|e| panic!("{name}: {e}"));
+            assert!(cfg.interval > 0, "{name}");
+        }
+    }
+
+    #[test]
+    fn empty_config_uses_defaults() {
+        let cfg: Config = toml::from_str("").unwrap();
+        assert_eq!(cfg.interval, 120);
+        assert!(cfg.on_new_pr.is_empty() && cfg.actions.is_empty() && cfg.on_select.is_none());
     }
 }

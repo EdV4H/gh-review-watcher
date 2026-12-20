@@ -1,9 +1,5 @@
-mod action;
 mod app;
-mod config;
-mod github;
 mod ui;
-mod watcher;
 
 use app::App;
 use crossterm::{
@@ -11,11 +7,12 @@ use crossterm::{
     terminal::{disable_raw_mode, enable_raw_mode, EnterAlternateScreen, LeaveAlternateScreen},
     ExecutableCommand,
 };
+use ghrw_core::watcher::{self, WatcherEvent};
+use ghrw_core::{action, config, github};
 use ratatui::prelude::CrosstermBackend;
 use ratatui::Terminal;
 use std::io::stdout;
 use tokio::sync::mpsc;
-use watcher::WatcherEvent;
 
 #[tokio::main]
 async fn main() -> Result<(), Box<dyn std::error::Error>> {

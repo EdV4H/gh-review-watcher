@@ -1,6 +1,5 @@
 use crate::github::PullRequest;
-use std::fs::OpenOptions;
-use std::io::Write;
+use crate::log::log;
 use std::process::{Command, Stdio};
 
 fn shell_escape(s: &str) -> String {
@@ -15,17 +14,6 @@ pub fn expand_template(template: &str, pr: &PullRequest) -> String {
         .replace("{author}", pr.author())
         .replace("{url}", &pr.url)
         .replace("{labels}", &shell_escape(&pr.labels_str()))
-}
-
-fn log(msg: &str) {
-    if let Ok(mut f) = OpenOptions::new()
-        .create(true)
-        .append(true)
-        .open("/tmp/gh-review-watcher.log")
-    {
-        let now = chrono::Local::now().format("%H:%M:%S");
-        let _ = writeln!(f, "[{now}] {msg}");
-    }
 }
 
 pub fn run_command(command: &str, pr: &PullRequest) {
@@ -63,5 +51,51 @@ pub fn run_command(command: &str, pr: &PullRequest) {
                 "Failed to spawn command: {e}\nCommand: {expanded}"
             ));
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::github::{AuthorInfo, LabelInfo, PrKind, RepoInfo};
+
+    fn sample_pr(title: &str, labels: &[&str]) -> PullRequest {
+        PullRequest {
+            repository: RepoInfo {
+                name_with_owner: "owner/repo".to_string(),
+            },
+            number: 42,
+            title: title.to_string(),
+            author: AuthorInfo {
+                login: "alice".to_string(),
+            },
+            updated_at: "2026-12-20T00:00:00Z".to_string(),
+            url: "https://github.com/owner/repo/pull/42".to_string(),
+            labels: labels
+                .iter()
+                .map(|l| LabelInfo {
+                    name: l.to_string(),
+                    color: String::new(),
+                })
+                .collect(),
+            kind: PrKind::Review,
+        }
+    }
+
+    #[test]
+    fn expands_all_placeholders() {
+        let pr = sample_pr("Fix bug", &["yolo", "ui"]);
+        let out = expand_template("{repo}#{number} {title} by {author} {url} [{labels}]", &pr);
+        assert_eq!(
+            out,
+            "owner/repo#42 'Fix bug' by alice https://github.com/owner/repo/pull/42 ['yolo, ui']"
+        );
+    }
+
+    #[test]
+    fn title_is_shell_quoted_even_with_single_quotes() {
+        let pr = sample_pr("it's $(rm -rf ~)", &[]);
+        let out = expand_template("echo {title}", &pr);
+        assert_eq!(out, "echo 'it'\\''s $(rm -rf ~)'");
     }
 }
