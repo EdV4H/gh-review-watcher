@@ -73,3 +73,11 @@ jobs:
           pip install graphql-core==3.2.*
           curl -sSfL -o /tmp/schema.graphql https://raw.githubusercontent.com/octokit/graphql-schema/main/schema.graphql
           python .github/scripts/validate_graphql.py /tmp/schema.graphql crates/ghrw-core/src/github/prs.graphql
+
+  shellcheck:
+    name: ShellCheck (examples/scripts)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v6
+      - name: shellcheck
+        run: shellcheck -S warning examples/scripts/*.sh

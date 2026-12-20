@@ -5,17 +5,25 @@ use crate::log::log;
 use crate::poll::{HookRun, WatchState};
 use crate::rules::{self, RulesFileWatch};
 use crate::status;
-use crate::store::{self, Store};
+use crate::store::{self, AutoAction, Store};
 use crate::verdict;
 use chrono::Local;
 use std::path::Path;
 use tokio::sync::mpsc;
 use tokio::time::{self, Duration};
 
+/// What a successful poll reports to frontends.
+#[derive(Debug, Default)]
+pub struct Snapshot {
+    pub prs: Vec<PullRequest>,
+    /// Notices to show: a broken `rules.toml`, rules past their `review_by`.
+    pub warnings: Vec<String>,
+    /// Recent things automation did on its own, newest first.
+    pub auto_actions: Vec<AutoAction>,
+}
+
 pub enum WatcherEvent {
-    /// A successful poll: the PRs, and warnings to show (a broken
-    /// `rules.toml`, rules past their `review_by`).
-    Updated(Vec<PullRequest>, Vec<String>),
+    Updated(Snapshot),
     Error(String),
 }
 
@@ -105,7 +113,15 @@ pub fn spawn_watcher(
                     run_hooks(plan.on_remove);
                     run_hooks(plan.on_status_change);
                     run_hooks(plan.on_poll);
-                    let _ = tx.send(WatcherEvent::Updated(prs, warnings));
+                    let auto_actions = store
+                        .as_ref()
+                        .and_then(|s| s.recent_actions(200).ok())
+                        .unwrap_or_default();
+                    let _ = tx.send(WatcherEvent::Updated(Snapshot {
+                        prs,
+                        warnings,
+                        auto_actions,
+                    }));
                 }
                 Err(e) => {
                     let _ = tx.send(WatcherEvent::Error(e));

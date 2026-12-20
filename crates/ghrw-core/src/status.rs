@@ -10,6 +10,7 @@
 //! [`crate::rules::Rules::apply`] and after the verdict is attached.
 
 use crate::github::{PrKind, PullRequest};
+use crate::rules::Policy;
 use crate::verdict::VerdictState;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
@@ -137,12 +138,19 @@ fn classify_review(pr: &PullRequest, login: &str) -> Status {
         return base;
     }
     // Still needs a review: automation and Claude's progress refine it.
-    if pr.policy.is_some_and(|p| p.is_auto()) {
-        return Status::Auto;
+    let verdict_on_head = pr
+        .verdict
+        .as_ref()
+        .is_some_and(|v| v.state == VerdictState::Done && v.is_for(&pr.detail.head_sha));
+    match pr.policy {
+        // comment_only leaves the approval to the viewer once Claude is done.
+        Some(Policy::CommentOnly) if verdict_on_head => return Status::Decide,
+        Some(p) if p.is_auto() => return Status::Auto,
+        _ => {}
     }
     match &pr.verdict {
         Some(v) if v.state == VerdictState::Reviewing => Status::Reviewing,
-        Some(v) if v.is_for(&pr.detail.head_sha) => Status::Decide,
+        _ if verdict_on_head => Status::Decide,
         _ => base,
     }
 }
@@ -219,7 +227,6 @@ fn classify_mine(pr: &PullRequest, login: &str) -> Status {
 mod tests {
     use super::*;
     use crate::github::{AuthorInfo, PrDetail, Review, Thread};
-    use crate::rules::Policy;
     use crate::verdict::Verdict;
 
     const ME: &str = "me";
@@ -459,6 +466,24 @@ mod tests {
             verdict(VerdictState::Reviewing, "head"),
         );
         assert_eq!(classify(&p, ME), Some(Status::Reviewing));
+    }
+
+    #[test]
+    fn comment_only_hands_the_approval_back_once_reviewed() {
+        let p = with(rv(true, vec![]), Policy::CommentOnly, None);
+        assert_eq!(classify(&p, ME), Some(Status::Auto));
+        let p = with(
+            rv(true, vec![]),
+            Policy::CommentOnly,
+            verdict(VerdictState::Done, "head"),
+        );
+        assert_eq!(classify(&p, ME), Some(Status::Decide));
+        let p = with(
+            rv(true, vec![]),
+            Policy::CommentThenApprove,
+            verdict(VerdictState::Done, "head"),
+        );
+        assert_eq!(classify(&p, ME), Some(Status::Auto), "approves by itself");
     }
 
     #[test]

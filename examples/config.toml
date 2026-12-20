@@ -3,7 +3,7 @@
 #
 # 注意: 以下の command はプレースホルダ変数 ({repo} {number} {title} {author}
 #       {url} {labels}) だけを使い、トークン等の秘密は含めていません。
-#       `review-pr` / `close-merged-review-tab` は PATH 上のヘルパースクリプト
+#       `review-pr` / `auto-review` / `close-merged-review-tab` は PATH 上のヘルパースクリプト
 #       を想定した例です。実体の例と設置方法は examples/scripts/ を参照
 #       （README に依存関係とシンボリックリンク手順あり）。Notifier.app の
 #       パスも環境に合わせて調整を。
@@ -28,20 +28,39 @@ command = """/Applications/Utilities/Notifier.app/Contents/MacOS/Notifier \
   --message {title} \
   --sound default"""
 
-# yoloラベルがなければZellijの新タブでClaude Codeレビューを実行
-# 分析完了後にタブにフォーカスが移るため、起動直後はgo-to-previous-tabで元タブに戻す
+# 方針が ask（rules.toml のどのルールにも当たらない、または guard に当たった）依頼は、
+# Zellij の新タブで Claude Code の対話レビューを開く。
+# 分析完了後にタブにフォーカスが移るため、起動直後は go-to-previous-tab で元タブに戻す
 [[on_new_pr]]
 name = "review-tab"
-command = """echo '{labels}' | grep -q yolo || (zellij action new-tab --name 'Review: {repo}#{number}' --close-on-exit -- \
-  review-pr '{url}' '{number}' '{repo}' && zellij action go-to-previous-tab)"""
+when = { policy = "ask" }
+command = """zellij action new-tab --name 'Review: {repo}#{number}' --close-on-exit -- \
+  review-pr '{url}' '{number}' '{repo}' && zellij action go-to-previous-tab"""
 
-# --- on_poll: 毎ポーリング ---
+# rules.toml で自動の方針が当たった依頼は、auto-review で進める
+# （まとめコメント・Approve まで。Claude 自身には読み取りしか許可しない。examples/scripts/auto-review.sh）
+[[on_new_pr]]
+name = "auto-review"
+when = { policy = ["comment_only", "comment_then_approve", "approve_always"] }
+command = "auto-review '{repo}' '{number}' '{policy}' '{rule}' >> /tmp/gh-review-watcher-auto.log 2>&1"
 
-# "yolo" ラベルがついたPRはClaude Codeで自動レビュー判定。
-# 何が起きたか追えるよう各分岐をログに残している（CHECK→RUN/SKIP）。
-[[on_poll]]
-name = "yolo-review"
-command = """echo '[YOLO-CHECK] {repo}#{number} labels=[{labels}]' >> /tmp/gh-review-watcher-hooks.log && (echo '{labels}' | grep -q yolo && echo '[YOLO-RUN] {repo}#{number}' >> /tmp/gh-review-watcher-hooks.log && claude --dangerously-skip-permissions -p '/yolo-review {number} {repo}' >> /tmp/gh-review-watcher-hooks.log 2>&1 || echo '[YOLO-SKIP] {repo}#{number}' >> /tmp/gh-review-watcher-hooks.log)"""
+# --- on_status_change: 状態が変わった時 ---
+
+# 「自動進行中」になったら（作者が直して push した、ルールを足して新しく当たった等）もう一度 auto-review
+[[on_status_change]]
+name = "auto-rereview"
+when = { kind = "review", to = "auto" }
+command = "auto-review '{repo}' '{number}' '{policy}' '{rule}' >> /tmp/gh-review-watcher-auto.log 2>&1"
+
+# 自分の PR が CI 失敗・コンフリクト・要対応になったら通知
+[[on_status_change]]
+name = "notify-mine"
+when = { kind = "mine", to = ["ci_failed", "conflict", "action"] }
+command = """/Applications/Utilities/Notifier.app/Contents/MacOS/Notifier \
+  --type banner \
+  --title '自分の PR: {status}' \
+  --subtitle '{repo} #{number}' \
+  --message {title}"""
 
 # --- on_remove: PRがリストから消えた時（マージ・クローズ・レビュー解除等） ---
 
@@ -80,6 +99,11 @@ command = "gh pr checks {number} -R {repo} --web"
 [[actions]]
 name = "Re-review with Claude (new tab)"
 command = "zellij action new-tab --name 'Review: {repo}#{number}' --close-on-exit -- review-pr '{url}' '{number}' '{repo}'"
+
+# rules.toml の方針で今すぐ自動レビュー（失敗したときのやり直しなど）
+[[actions]]
+name = "Auto-review now"
+command = "auto-review '{repo}' '{number}' '{policy}' '{rule}' >> /tmp/gh-review-watcher-auto.log 2>&1"
 
 [[actions]]
 name = "Copy URL"
