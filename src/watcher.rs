@@ -23,10 +23,7 @@ pub enum WatcherEvent {
     Error(String),
 }
 
-pub fn spawn_watcher(
-    config: Config,
-    tx: mpsc::UnboundedSender<WatcherEvent>,
-) {
+pub fn spawn_watcher(config: Config, tx: mpsc::UnboundedSender<WatcherEvent>) {
     tokio::spawn(async move {
         let mut known_prs: HashMap<(String, u64), PullRequest> = HashMap::new();
         // Tracks (repo, number, hook_name) to avoid running the same on_poll hook twice per PR
@@ -42,12 +39,19 @@ pub fn spawn_watcher(
                             .map(|pr| (pr.repo().to_string(), pr.number))
                             .collect();
 
-                        let new_prs: Vec<&PullRequest> = prs.iter().filter(|pr| {
-                            let key = (pr.repo().to_string(), pr.number);
-                            !known_prs.contains_key(&key)
-                        }).collect();
+                        let new_prs: Vec<&PullRequest> = prs
+                            .iter()
+                            .filter(|pr| {
+                                let key = (pr.repo().to_string(), pr.number);
+                                !known_prs.contains_key(&key)
+                            })
+                            .collect();
 
-                        log(&format!("Poll: {} PRs total, {} new", prs.len(), new_prs.len()));
+                        log(&format!(
+                            "Poll: {} PRs total, {} new",
+                            prs.len(),
+                            new_prs.len()
+                        ));
 
                         if !new_prs.is_empty() {
                             let actions = config.on_new_pr.clone();
@@ -59,7 +63,11 @@ pub fn spawn_watcher(
                             if new_prs_owned.is_empty() {
                                 log("Skipping hooks: all new PRs are Assignee kind");
                             } else {
-                                log(&format!("Running {} hooks for {} new PRs", actions.len(), new_prs_owned.len()));
+                                log(&format!(
+                                    "Running {} hooks for {} new PRs",
+                                    actions.len(),
+                                    new_prs_owned.len()
+                                ));
                                 std::thread::spawn(move || {
                                     for pr in &new_prs_owned {
                                         for act in &actions {
@@ -84,7 +92,11 @@ pub fn spawn_watcher(
                                     .collect();
 
                                 if !removed_prs.is_empty() {
-                                    log(&format!("Running {} on_remove hooks for {} removed PRs", config.on_remove.len(), removed_prs.len()));
+                                    log(&format!(
+                                        "Running {} on_remove hooks for {} removed PRs",
+                                        config.on_remove.len(),
+                                        removed_prs.len()
+                                    ));
                                     let remove_actions = config.on_remove.clone();
                                     std::thread::spawn(move || {
                                         for pr in &removed_prs {
@@ -118,16 +130,25 @@ pub fn spawn_watcher(
                                     let key = (pr.repo().to_string(), pr.number, act.name.clone());
                                     if !executed_poll.contains(&key) {
                                         executed_poll.insert(key);
-                                        to_run.push((pr.clone(), act.name.clone(), act.command.clone()));
+                                        to_run.push((
+                                            pr.clone(),
+                                            act.name.clone(),
+                                            act.command.clone(),
+                                        ));
                                     }
                                 }
                             }
                             // Clean up entries for PRs no longer in the list
                             executed_poll.retain(|(repo, num, _)| {
-                                review_prs.iter().any(|pr| pr.repo() == repo && pr.number == *num)
+                                review_prs
+                                    .iter()
+                                    .any(|pr| pr.repo() == repo && pr.number == *num)
                             });
                             if !to_run.is_empty() {
-                                log(&format!("Running on_poll hooks for {} PR-hook pairs", to_run.len()));
+                                log(&format!(
+                                    "Running on_poll hooks for {} PR-hook pairs",
+                                    to_run.len()
+                                ));
                                 std::thread::spawn(move || {
                                     for (pr, _name, cmd) in &to_run {
                                         action::run_command(cmd, pr);
@@ -136,7 +157,10 @@ pub fn spawn_watcher(
                             }
                         }
                     } else {
-                        log(&format!("First run: {} PRs loaded into known set", prs.len()));
+                        log(&format!(
+                            "First run: {} PRs loaded into known set",
+                            prs.len()
+                        ));
                         known_prs = prs
                             .iter()
                             .map(|pr| ((pr.repo().to_string(), pr.number), pr.clone()))

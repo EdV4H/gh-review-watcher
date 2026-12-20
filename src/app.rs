@@ -1,5 +1,5 @@
 use crate::github::PullRequest;
-use chrono::{Local, DateTime, Utc};
+use chrono::{DateTime, Local, Utc};
 
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub enum Filter {
@@ -100,8 +100,9 @@ impl App {
 
     pub fn filtered_prs(&self) -> Vec<&PullRequest> {
         let now = Utc::now();
-        self.prs.iter().filter(|pr| {
-            match self.filter {
+        self.prs
+            .iter()
+            .filter(|pr| match self.filter {
                 Filter::All => true,
                 Filter::Recent24h => {
                     if let Ok(dt) = pr.updated_at.parse::<DateTime<Utc>>() {
@@ -117,8 +118,8 @@ impl App {
                         true
                     }
                 }
-            }
-        }).collect()
+            })
+            .collect()
     }
 
     pub fn next(&mut self) {
