@@ -1,0 +1,236 @@
+{
+  "data": {
+    "rateLimit": {
+      "cost": 3,
+      "remaining": 4990,
+      "resetAt": "2026-12-20T10:00:00Z"
+    },
+    "requested": {
+      "issueCount": 1,
+      "nodes": [
+        {
+          "number": 1,
+          "title": "PR 1",
+          "url": "https://github.com/o/r/pull/1",
+          "updatedAt": "2026-12-20T00:00:00Z",
+          "isDraft": false,
+          "headRefOid": "aaa",
+          "mergeable": "MERGEABLE",
+          "reviewDecision": "REVIEW_REQUIRED",
+          "author": {
+            "login": "alice"
+          },
+          "repository": {
+            "nameWithOwner": "o/r"
+          },
+          "labels": {
+            "nodes": [
+              {
+                "name": "yolo",
+                "color": "ff0000"
+              }
+            ]
+          },
+          "latestReviews": {
+            "nodes": []
+          },
+          "reviewThreads": {
+            "nodes": []
+          },
+          "commits": {
+            "nodes": [
+              {
+                "commit": {
+                  "statusCheckRollup": null
+                }
+              }
+            ]
+          }
+        }
+      ]
+    },
+    "reviewed": {
+      "issueCount": 120,
+      "nodes": [
+        {
+          "number": 2,
+          "title": "PR 2",
+          "url": "https://github.com/o/r/pull/2",
+          "updatedAt": "2026-12-20T00:00:00Z",
+          "isDraft": false,
+          "headRefOid": "aaa",
+          "mergeable": "MERGEABLE",
+          "reviewDecision": "REVIEW_REQUIRED",
+          "author": {
+            "login": "alice"
+          },
+          "repository": {
+            "nameWithOwner": "o/r"
+          },
+          "labels": {
+            "nodes": []
+          },
+          "latestReviews": {
+            "nodes": [
+              {
+                "author": {
+                  "login": "me"
+                },
+                "state": "COMMENTED",
+                "submittedAt": "2026-12-19T00:00:00Z",
+                "commit": {
+                  "oid": "aaa"
+                }
+              }
+            ]
+          },
+          "reviewThreads": {
+            "nodes": []
+          },
+          "commits": {
+            "nodes": [
+              {
+                "commit": {
+                  "statusCheckRollup": null
+                }
+              }
+            ]
+          }
+        },
+        {}
+      ]
+    },
+    "mine": {
+      "issueCount": 1,
+      "nodes": [
+        {
+          "number": 3,
+          "title": "PR 3",
+          "url": "https://github.com/o/r/pull/3",
+          "updatedAt": "2026-12-20T00:00:00Z",
+          "isDraft": false,
+          "headRefOid": "aaa",
+          "mergeable": "MERGEABLE",
+          "reviewDecision": "REVIEW_REQUIRED",
+          "author": {
+            "login": "me"
+          },
+          "repository": {
+            "nameWithOwner": "o/r"
+          },
+          "labels": {
+            "nodes": []
+          },
+          "latestReviews": {
+            "nodes": []
+          },
+          "reviewThreads": {
+            "nodes": [
+              {
+                "isResolved": true,
+                "comments": {
+                  "nodes": [
+                    {
+                      "author": {
+                        "login": "bob"
+                      }
+                    }
+                  ]
+                }
+              }
+            ]
+          },
+          "commits": {
+            "nodes": [
+              {
+                "commit": {
+                  "statusCheckRollup": {
+                    "state": "FAILURE"
+                  }
+                }
+              }
+            ]
+          }
+        }
+      ]
+    },
+    "assigned": {
+      "issueCount": 2,
+      "nodes": [
+        {
+          "number": 1,
+          "title": "PR 1",
+          "url": "https://github.com/o/r/pull/1",
+          "updatedAt": "2026-12-20T00:00:00Z",
+          "isDraft": false,
+          "headRefOid": "aaa",
+          "mergeable": "MERGEABLE",
+          "reviewDecision": "REVIEW_REQUIRED",
+          "author": {
+            "login": "alice"
+          },
+          "repository": {
+            "nameWithOwner": "o/r"
+          },
+          "labels": {
+            "nodes": [
+              {
+                "name": "yolo",
+                "color": "ff0000"
+              }
+            ]
+          },
+          "latestReviews": {
+            "nodes": []
+          },
+          "reviewThreads": {
+            "nodes": []
+          },
+          "commits": {
+            "nodes": [
+              {
+                "commit": {
+                  "statusCheckRollup": null
+                }
+              }
+            ]
+          }
+        },
+        {
+          "number": 4,
+          "title": "PR 4",
+          "url": "https://github.com/o/r/pull/4",
+          "updatedAt": "2026-12-20T00:00:00Z",
+          "isDraft": false,
+          "headRefOid": "aaa",
+          "mergeable": "MERGEABLE",
+          "reviewDecision": "REVIEW_REQUIRED",
+          "author": {
+            "login": "carol"
+          },
+          "repository": {
+            "nameWithOwner": "o/r"
+          },
+          "labels": {
+            "nodes": []
+          },
+          "latestReviews": {
+            "nodes": []
+          },
+          "reviewThreads": {
+            "nodes": []
+          },
+          "commits": {
+            "nodes": [
+              {
+                "commit": {
+                  "statusCheckRollup": null
+                }
+              }
+            ]
+          }
+        }
+      ]
+    }
+  }
+}

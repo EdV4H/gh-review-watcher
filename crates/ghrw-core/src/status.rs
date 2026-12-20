@@ -1,0 +1,367 @@
+//! Deciding a PR's status from what one poll fetched.
+//!
+//! [`classify`] is a pure function of the PR and the viewer's login. Ids
+//! ([`Status::id`]) are what configs and hooks use; labels are for display.
+//!
+//! Statuses that need data the watcher does not have yet (Claude's verdict,
+//! whether a review hook is still running, automation rules) are added in
+//! later stages: `reviewing`, `decide` and `auto`.
+
+use crate::github::{PrKind, PullRequest};
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
+pub enum Status {
+    // Review requests (someone else's PR).
+    /// Requested and the viewer has not reviewed yet.
+    New,
+    /// Reviewed before, and either re-requested or pushed to since.
+    Rereview,
+    /// The viewer's latest review is a comment or change request and nothing
+    /// was pushed since.
+    WaitingAuthor,
+    /// The viewer approved the current head.
+    Approved,
+
+    // The viewer's own PRs.
+    /// A reviewer asked for changes on the current head, or an unresolved
+    /// thread ends with someone else's comment.
+    Action,
+    /// The head commit's checks failed.
+    CiFailed,
+    /// Merge conflict with the base branch.
+    Conflict,
+    /// Approved and checks pass (or there are none).
+    Ready,
+    /// Waiting for (more) approvals or for checks to finish.
+    WaitingReview,
+    Draft,
+}
+
+impl Status {
+    pub fn id(&self) -> &'static str {
+        match self {
+            Status::New => "new",
+            Status::Rereview => "rereview",
+            Status::WaitingAuthor => "waiting_author",
+            Status::Approved => "approved",
+            Status::Action => "action",
+            Status::CiFailed => "ci_failed",
+            Status::Conflict => "conflict",
+            Status::Ready => "ready",
+            Status::WaitingReview => "waiting_review",
+            Status::Draft => "draft",
+        }
+    }
+
+    pub fn label(&self) -> &'static str {
+        match self {
+            Status::New => "新着",
+            Status::Rereview => "再レビュー",
+            Status::WaitingAuthor => "作者待ち",
+            Status::Approved => "Approve 済み",
+            Status::Action => "要対応",
+            Status::CiFailed => "CI 失敗",
+            Status::Conflict => "コンフリクト",
+            Status::Ready => "マージ待ち",
+            Status::WaitingReview => "レビュー待ち",
+            Status::Draft => "下書き",
+        }
+    }
+
+    /// The ball is in the viewer's court. These make up the "今やること" tab.
+    pub fn needs_me(&self) -> bool {
+        matches!(
+            self,
+            Status::New | Status::Rereview | Status::Action | Status::CiFailed | Status::Conflict
+        )
+    }
+
+    pub fn from_id(id: &str) -> Option<Status> {
+        ALL.iter().copied().find(|s| s.id() == id)
+    }
+}
+
+pub const ALL: [Status; 10] = [
+    Status::New,
+    Status::Rereview,
+    Status::WaitingAuthor,
+    Status::Approved,
+    Status::Action,
+    Status::CiFailed,
+    Status::Conflict,
+    Status::Ready,
+    Status::WaitingReview,
+    Status::Draft,
+];
+
+fn is(login: &str, other: &str) -> bool {
+    login.eq_ignore_ascii_case(other)
+}
+
+/// Decide the status of `pr` for the viewer `login`. `None` for PRs that are
+/// only assigned, which have no status of their own.
+pub fn classify(pr: &PullRequest, login: &str) -> Option<Status> {
+    match pr.kind {
+        PrKind::Review => Some(classify_review(pr, login)),
+        PrKind::Mine => Some(classify_mine(pr, login)),
+        PrKind::Assignee => None,
+    }
+}
+
+fn classify_review(pr: &PullRequest, login: &str) -> Status {
+    let d = &pr.detail;
+    let mine = d
+        .reviews
+        .iter()
+        .find(|r| is(login, &r.author) && r.state != "PENDING" && r.state != "DISMISSED");
+    let Some(review) = mine else {
+        return Status::New;
+    };
+    // Submitting a review clears the request, so a request that exists now
+    // was made again after the viewer's review.
+    if pr.review_requested {
+        return Status::Rereview;
+    }
+    let pushed_since = review
+        .commit
+        .as_deref()
+        .is_some_and(|c| !d.head_sha.is_empty() && c != d.head_sha);
+    if pushed_since {
+        return Status::Rereview;
+    }
+    if review.state == "APPROVED" {
+        Status::Approved
+    } else {
+        Status::WaitingAuthor
+    }
+}
+
+fn classify_mine(pr: &PullRequest, login: &str) -> Status {
+    let d = &pr.detail;
+    if d.is_draft {
+        return Status::Draft;
+    }
+    let changes_requested_on_head = d.reviews.iter().any(|r| {
+        !is(login, &r.author)
+            && r.state == "CHANGES_REQUESTED"
+            && r.commit.as_deref().is_none_or(|c| c == d.head_sha)
+    });
+    let open_thread_from_others = d
+        .threads
+        .iter()
+        .any(|t| !t.resolved && t.last_author.as_deref().is_some_and(|a| !is(login, a)));
+    if changes_requested_on_head || open_thread_from_others {
+        return Status::Action;
+    }
+    if matches!(d.ci.as_deref(), Some("FAILURE") | Some("ERROR")) {
+        return Status::CiFailed;
+    }
+    if d.mergeable == "CONFLICTING" {
+        return Status::Conflict;
+    }
+    let approved = match d.review_decision.as_deref() {
+        Some("APPROVED") => true,
+        // No required reviews on the base: count any approval.
+        None => d
+            .reviews
+            .iter()
+            .any(|r| !is(login, &r.author) && r.state == "APPROVED"),
+        _ => false,
+    };
+    let ci_ok = matches!(d.ci.as_deref(), None | Some("SUCCESS"));
+    if approved && ci_ok {
+        Status::Ready
+    } else {
+        Status::WaitingReview
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::github::{AuthorInfo, PrDetail, Review, Thread};
+
+    const ME: &str = "me";
+
+    fn review(author: &str, state: &str, commit: &str) -> Review {
+        Review {
+            author: author.into(),
+            state: state.into(),
+            submitted_at: None,
+            commit: Some(commit.into()),
+        }
+    }
+
+    fn pr(kind: PrKind, detail: PrDetail) -> PullRequest {
+        PullRequest {
+            kind,
+            author: AuthorInfo {
+                login: if kind == PrKind::Mine { ME } else { "alice" }.into(),
+            },
+            detail: PrDetail {
+                head_sha: if detail.head_sha.is_empty() {
+                    "head".into()
+                } else {
+                    detail.head_sha.clone()
+                },
+                mergeable: if detail.mergeable.is_empty() {
+                    "MERGEABLE".into()
+                } else {
+                    detail.mergeable.clone()
+                },
+                ..detail
+            },
+            ..PullRequest::default()
+        }
+    }
+
+    fn rv(requested: bool, reviews: Vec<Review>) -> PullRequest {
+        let mut p = pr(
+            PrKind::Review,
+            PrDetail {
+                reviews,
+                ..Default::default()
+            },
+        );
+        p.review_requested = requested;
+        p
+    }
+
+    fn mine(detail: PrDetail) -> Option<Status> {
+        classify(&pr(PrKind::Mine, detail), ME)
+    }
+
+    #[test]
+    fn review_new_without_my_review() {
+        let p = rv(true, vec![review("bob", "APPROVED", "head")]);
+        assert_eq!(classify(&p, ME), Some(Status::New));
+    }
+
+    #[test]
+    fn review_rerequested_after_my_review() {
+        let p = rv(true, vec![review("me", "COMMENTED", "head")]);
+        assert_eq!(classify(&p, ME), Some(Status::Rereview));
+    }
+
+    #[test]
+    fn review_pushed_after_my_review() {
+        let p = rv(false, vec![review("me", "CHANGES_REQUESTED", "old")]);
+        assert_eq!(classify(&p, ME), Some(Status::Rereview));
+    }
+
+    #[test]
+    fn review_waiting_author_until_push() {
+        let p = rv(false, vec![review("Me", "CHANGES_REQUESTED", "head")]);
+        assert_eq!(classify(&p, ME), Some(Status::WaitingAuthor));
+    }
+
+    #[test]
+    fn review_approved_on_head() {
+        let p = rv(false, vec![review("me", "APPROVED", "head")]);
+        assert_eq!(classify(&p, ME), Some(Status::Approved));
+    }
+
+    #[test]
+    fn review_dismissed_counts_as_not_reviewed() {
+        let p = rv(true, vec![review("me", "DISMISSED", "head")]);
+        assert_eq!(classify(&p, ME), Some(Status::New));
+    }
+
+    #[test]
+    fn assignee_has_no_status() {
+        let p = pr(PrKind::Assignee, PrDetail::default());
+        assert_eq!(classify(&p, ME), None);
+    }
+
+    #[test]
+    fn mine_draft_wins() {
+        let d = PrDetail {
+            is_draft: true,
+            ci: Some("FAILURE".into()),
+            ..Default::default()
+        };
+        assert_eq!(mine(d), Some(Status::Draft));
+    }
+
+    #[test]
+    fn mine_changes_requested_on_head_is_action() {
+        let d = PrDetail {
+            reviews: vec![review("bob", "CHANGES_REQUESTED", "head")],
+            ..Default::default()
+        };
+        assert_eq!(mine(d), Some(Status::Action));
+    }
+
+    #[test]
+    fn mine_changes_requested_then_pushed_waits_for_review() {
+        let d = PrDetail {
+            reviews: vec![review("bob", "CHANGES_REQUESTED", "old")],
+            review_decision: Some("CHANGES_REQUESTED".into()),
+            ..Default::default()
+        };
+        assert_eq!(mine(d), Some(Status::WaitingReview));
+    }
+
+    #[test]
+    fn mine_unresolved_thread_from_others_is_action() {
+        let thread = |author: &str| Thread {
+            resolved: false,
+            last_author: Some(author.into()),
+        };
+        let d = PrDetail {
+            threads: vec![thread("bob")],
+            ..Default::default()
+        };
+        assert_eq!(mine(d), Some(Status::Action));
+        let d = PrDetail {
+            threads: vec![thread("me")],
+            ..Default::default()
+        };
+        assert_eq!(mine(d), Some(Status::WaitingReview), "I answered last");
+    }
+
+    #[test]
+    fn mine_ci_failed_then_conflict() {
+        let d = PrDetail {
+            ci: Some("ERROR".into()),
+            mergeable: "CONFLICTING".into(),
+            ..Default::default()
+        };
+        assert_eq!(mine(d), Some(Status::CiFailed));
+        let d = PrDetail {
+            mergeable: "CONFLICTING".into(),
+            ..Default::default()
+        };
+        assert_eq!(mine(d), Some(Status::Conflict));
+    }
+
+    #[test]
+    fn mine_ready_needs_approval_and_green_ci() {
+        let approved = |ci: Option<&str>| PrDetail {
+            review_decision: Some("APPROVED".into()),
+            ci: ci.map(Into::into),
+            ..Default::default()
+        };
+        assert_eq!(mine(approved(Some("SUCCESS"))), Some(Status::Ready));
+        assert_eq!(mine(approved(None)), Some(Status::Ready), "no checks");
+        assert_eq!(mine(approved(Some("PENDING"))), Some(Status::WaitingReview));
+    }
+
+    #[test]
+    fn mine_without_required_reviews_counts_any_approval() {
+        let d = PrDetail {
+            review_decision: None,
+            reviews: vec![review("bob", "APPROVED", "head")],
+            ..Default::default()
+        };
+        assert_eq!(mine(d), Some(Status::Ready));
+        assert_eq!(mine(PrDetail::default()), Some(Status::WaitingReview));
+    }
+
+    #[test]
+    fn ids_round_trip() {
+        for s in ALL {
+            assert_eq!(Status::from_id(s.id()), Some(s));
+        }
+    }
+}

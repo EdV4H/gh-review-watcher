@@ -1,7 +1,7 @@
 mod app;
 mod ui;
 
-use app::App;
+use app::{App, Tab};
 use crossterm::{
     event::{self, Event, KeyCode, KeyEventKind},
     terminal::{disable_raw_mode, enable_raw_mode, EnterAlternateScreen, LeaveAlternateScreen},
@@ -79,20 +79,21 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
                             }
                         }
                         KeyCode::Tab => app.toggle_filter(),
+                        KeyCode::Char('1') => app.set_tab(Tab::Today),
+                        KeyCode::Char('2') => app.set_tab(Tab::Review),
+                        KeyCode::Char('3') => app.set_tab(Tab::Mine),
                         KeyCode::Char('r') => {
                             // Manual refresh: spawn a one-off fetch
                             app.refreshing = true;
                             let tx2 = tx.clone();
-                            tokio::task::spawn_blocking(
-                                move || match github::fetch_review_requests() {
-                                    Ok(prs) => {
-                                        let _ = tx2.send(WatcherEvent::Updated(prs));
-                                    }
-                                    Err(e) => {
-                                        let _ = tx2.send(WatcherEvent::Error(e));
-                                    }
-                                },
-                            );
+                            tokio::task::spawn_blocking(move || match github::fetch_prs() {
+                                Ok(prs) => {
+                                    let _ = tx2.send(WatcherEvent::Updated(prs));
+                                }
+                                Err(e) => {
+                                    let _ = tx2.send(WatcherEvent::Error(e));
+                                }
+                            });
                         }
                         _ => {}
                     }

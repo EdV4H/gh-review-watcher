@@ -14,6 +14,9 @@ pub fn expand_template(template: &str, pr: &PullRequest) -> String {
         .replace("{author}", pr.author())
         .replace("{url}", &pr.url)
         .replace("{labels}", &shell_escape(&pr.labels_str()))
+        .replace("{kind}", pr.kind.id())
+        .replace("{status}", pr.status.map(|s| s.id()).unwrap_or(""))
+        .replace("{head_sha}", &pr.detail.head_sha)
 }
 
 pub fn run_command(command: &str, pr: &PullRequest) {
@@ -79,6 +82,7 @@ mod tests {
                 })
                 .collect(),
             kind: PrKind::Review,
+            ..PullRequest::default()
         }
     }
 
@@ -97,5 +101,19 @@ mod tests {
         let pr = sample_pr("it's $(rm -rf ~)", &[]);
         let out = expand_template("echo {title}", &pr);
         assert_eq!(out, "echo 'it'\\''s $(rm -rf ~)'");
+    }
+
+    #[test]
+    fn expands_kind_status_and_head_sha() {
+        let mut pr = sample_pr("t", &[]);
+        pr.kind = PrKind::Mine;
+        pr.status = Some(crate::status::Status::CiFailed);
+        pr.detail.head_sha = "abc123".to_string();
+        assert_eq!(
+            expand_template("{kind} {status} {head_sha}", &pr),
+            "mine ci_failed abc123"
+        );
+        pr.status = None;
+        assert_eq!(expand_template("[{status}]", &pr), "[]");
     }
 }
