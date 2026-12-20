@@ -75,6 +75,11 @@ fragment Pr on PullRequest {
       }
     }
   }
+  files(first: 100) {
+    nodes {
+      path
+    }
+  }
   commits(last: 1) {
     nodes {
       commit {

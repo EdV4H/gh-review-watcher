@@ -63,6 +63,8 @@ pub struct App {
     pub selected: usize,
     pub last_updated: String,
     pub error: Option<String>,
+    /// Non-fatal notices from the watcher (rules problems, expired rules).
+    pub warnings: Vec<String>,
     pub should_quit: bool,
     pub refreshing: bool,
     pub filter: Filter,
@@ -80,6 +82,7 @@ impl App {
             selected: 0,
             last_updated: "never".to_string(),
             error: None,
+            warnings: Vec::new(),
             should_quit: false,
             refreshing: false,
             filter: Filter::All,

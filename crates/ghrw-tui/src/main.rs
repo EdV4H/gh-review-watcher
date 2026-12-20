@@ -8,7 +8,7 @@ use crossterm::{
     ExecutableCommand,
 };
 use ghrw_core::watcher::{self, WatcherEvent};
-use ghrw_core::{action, config, github};
+use ghrw_core::{action, config};
 use ratatui::prelude::CrosstermBackend;
 use ratatui::Terminal;
 use std::io::stdout;
@@ -30,7 +30,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
 
     // Start watcher
     let (tx, mut rx) = mpsc::unbounded_channel();
-    watcher::spawn_watcher(cfg.clone(), tx.clone());
+    let refresh = watcher::spawn_watcher(cfg.clone(), tx.clone());
 
     loop {
         // Draw
@@ -83,17 +83,9 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
                         KeyCode::Char('2') => app.set_tab(Tab::Review),
                         KeyCode::Char('3') => app.set_tab(Tab::Mine),
                         KeyCode::Char('r') => {
-                            // Manual refresh: spawn a one-off fetch
+                            // Manual refresh: ask the watcher to poll now
                             app.refreshing = true;
-                            let tx2 = tx.clone();
-                            tokio::task::spawn_blocking(move || match github::fetch_prs() {
-                                Ok(prs) => {
-                                    let _ = tx2.send(WatcherEvent::Updated(prs));
-                                }
-                                Err(e) => {
-                                    let _ = tx2.send(WatcherEvent::Error(e));
-                                }
-                            });
+                            let _ = refresh.send(());
                         }
                         _ => {}
                     }
@@ -104,7 +96,10 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         // Process watcher events
         while let Ok(ev) = rx.try_recv() {
             match ev {
-                WatcherEvent::Updated(prs) => app.update_prs(prs),
+                WatcherEvent::Updated(prs, warnings) => {
+                    app.update_prs(prs);
+                    app.warnings = warnings;
+                }
                 WatcherEvent::Error(e) => app.set_error(e),
             }
         }

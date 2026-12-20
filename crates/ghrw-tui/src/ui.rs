@@ -1,5 +1,5 @@
 use crate::app::{App, Tab};
-use ghrw_core::github::PrKind;
+use ghrw_core::github::{PrKind, PullRequest};
 use ghrw_core::status::Status;
 use ratatui::{
     layout::{Constraint, Direction, Layout, Rect},
@@ -45,6 +45,8 @@ pub fn draw(f: &mut Frame, app: &App) {
     let header = Row::new(vec![
         Cell::from("Kind"),
         Cell::from("Status"),
+        Cell::from("Rule"),
+        Cell::from("Verdict"),
         Cell::from("Repo"),
         Cell::from("#"),
         Cell::from("Title"),
@@ -72,9 +74,19 @@ pub fn draw(f: &mut Frame, app: &App) {
                 Some(st) => Cell::from(st.label()).style(status_style(st)),
                 None => Cell::from("-").style(Style::default().fg(Color::DarkGray)),
             };
+            let rule_cell = rule_cell(pr);
+            let verdict_cell = match &pr.verdict {
+                Some(v) if v.must > 0 => {
+                    Cell::from(v.summary()).style(Style::default().fg(Color::Red))
+                }
+                Some(v) => Cell::from(v.summary()),
+                None => Cell::from(""),
+            };
             Row::new(vec![
                 kind_cell,
                 status_cell,
+                rule_cell,
+                verdict_cell,
                 Cell::from(pr.repo().to_string()),
                 Cell::from(format!("#{}", pr.number)),
                 Cell::from(pr.title.clone()),
@@ -91,6 +103,8 @@ pub fn draw(f: &mut Frame, app: &App) {
     let widths = [
         Constraint::Length(9),
         Constraint::Length(13),
+        Constraint::Length(22),
+        Constraint::Length(9),
         Constraint::Percentage(15),
         Constraint::Length(7),
         Constraint::Percentage(30),
@@ -120,7 +134,27 @@ pub fn draw(f: &mut Frame, app: &App) {
     f.render_stateful_widget(table, table_area, &mut state);
 
     // Status bar
-    let status = if let Some(ref err) = app.error {
+    let status = if app.error.is_none() && !app.warnings.is_empty() {
+        Line::from(vec![
+            Span::styled(
+                " ! ",
+                Style::default()
+                    .fg(Color::Black)
+                    .bg(Color::Yellow)
+                    .add_modifier(Modifier::BOLD),
+            ),
+            Span::styled(
+                format!(" {}", app.warnings.join(" / ")),
+                Style::default().fg(Color::Yellow),
+            ),
+            Span::raw(format!(
+                " | {}/{} PRs | {}",
+                filtered.len(),
+                app.prs.len(),
+                app.last_updated
+            )),
+        ])
+    } else if let Some(ref err) = app.error {
         Line::from(vec![
             Span::styled("ERROR: ", Style::default().fg(Color::Red)),
             Span::raw(err.as_str()),
@@ -212,14 +246,42 @@ pub fn draw(f: &mut Frame, app: &App) {
     }
 }
 
+/// Policy and deciding rule, e.g. `自動 alchemy`. Yellow with `!` once the
+/// rule is past its `review_by`; grey for the default policy.
+fn rule_cell(pr: &PullRequest) -> Cell<'static> {
+    let Some(policy) = pr.policy else {
+        return Cell::from("");
+    };
+    match &pr.rule {
+        Some(r) => {
+            let text = format!(
+                "{} {}{}",
+                policy.label(),
+                r.id,
+                if r.expired { " !" } else { "" }
+            );
+            let style = if r.expired {
+                Style::default().fg(Color::Yellow)
+            } else if policy.is_auto() {
+                Style::default().fg(Color::Cyan)
+            } else {
+                Style::default()
+            };
+            Cell::from(text).style(style)
+        }
+        None => Cell::from(policy.label()).style(Style::default().fg(Color::DarkGray)),
+    }
+}
+
 fn status_style(st: Status) -> Style {
     let style = Style::default();
     match st {
-        Status::New | Status::Rereview | Status::Action => {
+        Status::New | Status::Rereview | Status::Decide | Status::Action => {
             style.fg(Color::Yellow).add_modifier(Modifier::BOLD)
         }
         Status::CiFailed | Status::Conflict => style.fg(Color::Red).add_modifier(Modifier::BOLD),
         Status::Ready | Status::Approved => style.fg(Color::Green),
+        Status::Reviewing | Status::Auto => style.fg(Color::Cyan),
         Status::WaitingAuthor | Status::WaitingReview => style.fg(Color::Gray),
         Status::Draft => style.fg(Color::DarkGray),
     }

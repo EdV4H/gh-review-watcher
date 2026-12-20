@@ -1,5 +1,6 @@
 use crate::github::PullRequest;
 use crate::log::log;
+use crate::rules::Policy;
 use crate::status::Status;
 use serde::Deserialize;
 use std::fs;
@@ -68,14 +69,35 @@ impl ActionCommand {
 #[serde(deny_unknown_fields)]
 pub struct When {
     /// `review`, `mine` or `assigned`.
-    #[serde(default)]
+    #[serde(default, deserialize_with = "one_or_many")]
     pub kind: Vec<String>,
-    /// Status ids, see [`Status::id`].
-    #[serde(default)]
+    /// Status ids, see [`Status::id`]. `to` is accepted as an alias.
+    #[serde(default, alias = "to", deserialize_with = "one_or_many")]
     pub status: Vec<String>,
     /// Status ids before the change (only meaningful for `on_status_change`).
-    #[serde(default)]
+    /// `from` is accepted as an alias.
+    #[serde(default, alias = "from", deserialize_with = "one_or_many")]
     pub prev_status: Vec<String>,
+    /// Policy ids from `rules.toml` (`ask`, `comment_only`, ...).
+    #[serde(default, deserialize_with = "one_or_many")]
+    pub policy: Vec<String>,
+    /// Rule or guard ids from `rules.toml`.
+    #[serde(default, deserialize_with = "one_or_many")]
+    pub rule: Vec<String>,
+}
+
+/// Accept `"x"` as well as `["x", "y"]`.
+fn one_or_many<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Vec<String>, D::Error> {
+    #[derive(Deserialize)]
+    #[serde(untagged)]
+    enum OneOrMany {
+        One(String),
+        Many(Vec<String>),
+    }
+    Ok(match OneOrMany::deserialize(d)? {
+        OneOrMany::One(s) => vec![s],
+        OneOrMany::Many(v) => v,
+    })
 }
 
 impl When {
@@ -86,9 +108,12 @@ impl When {
         ok(&self.kind, Some(pr.kind.id()))
             && ok(&self.status, pr.status.map(|s| s.id()))
             && ok(&self.prev_status, prev_status.map(|s| s.id()))
+            && ok(&self.policy, pr.policy.map(|p| p.id()))
+            && ok(&self.rule, pr.rule.as_ref().map(|r| r.id.as_str()))
     }
 
-    /// Values that are not known kinds or status ids, for a config warning.
+    /// Values that are not known kinds, status ids or policies, for a config
+    /// warning. Rule ids are not checked: rules.toml can change at any time.
     pub fn unknown_values(&self) -> Vec<String> {
         let kinds = ["review", "mine", "assigned"];
         let mut bad: Vec<String> = self
@@ -102,6 +127,12 @@ impl When {
                 .iter()
                 .chain(&self.prev_status)
                 .filter(|s| Status::from_id(s).is_none())
+                .cloned(),
+        );
+        bad.extend(
+            self.policy
+                .iter()
+                .filter(|p| Policy::from_id(p).is_none())
                 .cloned(),
         );
         bad
@@ -301,5 +332,54 @@ mod tests {
         )
         .unwrap_err();
         assert!(err.to_string().contains("state"), "{err}");
+    }
+
+    #[test]
+    fn when_accepts_design_doc_spelling() {
+        let cfg: Config = toml::from_str(
+            r#"
+            [[on_status_change]]
+            name = "auto-rereview"
+            when = { kind = "review", to = ["rereview"], from = "waiting_author", policy = ["comment_then_approve"] }
+            command = "x"
+            "#,
+        )
+        .unwrap();
+        let w = cfg.on_status_change[0].when.clone().unwrap();
+        assert_eq!(w.kind, vec!["review"]);
+        assert_eq!(w.status, vec!["rereview"]);
+        assert_eq!(w.prev_status, vec!["waiting_author"]);
+        assert!(cfg.warnings().is_empty());
+        let mut pr = PullRequest {
+            kind: crate::github::PrKind::Review,
+            status: Some(Status::Rereview),
+            policy: Some(Policy::CommentThenApprove),
+            ..PullRequest::default()
+        };
+        assert!(cfg.on_status_change[0].matches(&pr, Some(Status::WaitingAuthor)));
+        pr.policy = Some(Policy::Ask);
+        assert!(!cfg.on_status_change[0].matches(&pr, Some(Status::WaitingAuthor)));
+    }
+
+    #[test]
+    fn when_rule_filter_and_policy_warning() {
+        let cfg: Config = toml::from_str(
+            "[[on_new_pr]]\nname = \"a\"\ncommand = \"b\"\nwhen = { rule = \"alchemy\", policy = \"autopilot\" }",
+        )
+        .unwrap();
+        assert_eq!(cfg.warnings().len(), 1);
+        let pr = PullRequest {
+            rule: Some(crate::rules::RuleMatch {
+                id: "alchemy".into(),
+                ..Default::default()
+            }),
+            ..PullRequest::default()
+        };
+        let w = cfg.on_new_pr[0].when.as_ref().unwrap();
+        assert!(w.rule == vec!["alchemy"] && w.policy == vec!["autopilot"]);
+        assert!(
+            !cfg.on_new_pr[0].matches(&pr, None),
+            "policy autopilot never matches"
+        );
     }
 }

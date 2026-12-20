@@ -12,3 +12,5 @@ toml.workspace = true
 dirs.workspace = true
 chrono.workspace = true
 rusqlite.workspace = true
+regex.workspace = true
+globset.workspace = true

@@ -3,11 +3,14 @@
 //! [`classify`] is a pure function of the PR and the viewer's login. Ids
 //! ([`Status::id`]) are what configs and hooks use; labels are for display.
 //!
-//! Statuses that need data the watcher does not have yet (Claude's verdict,
-//! whether a review hook is still running, automation rules) are added in
-//! later stages: `reviewing`, `decide` and `auto`.
+//! Review-side PRs that still need a review are refined by the automation
+//! policy and Claude's verdict ([`crate::verdict`]): `auto` when a rule lets
+//! automation proceed, `reviewing` while Claude reviews, and `decide` once a
+//! verdict for the current head is in. So [`classify`] must run after
+//! [`crate::rules::Rules::apply`] and after the verdict is attached.
 
 use crate::github::{PrKind, PullRequest};
+use crate::verdict::VerdictState;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub enum Status {
@@ -16,6 +19,12 @@ pub enum Status {
     New,
     /// Reviewed before, and either re-requested or pushed to since.
     Rereview,
+    /// Claude's verdict for the current head is in; the viewer decides.
+    Decide,
+    /// Claude is reviewing (the hook wrote `state = "reviewing"`).
+    Reviewing,
+    /// A rule lets automation proceed without asking.
+    Auto,
     /// The viewer's latest review is a comment or change request and nothing
     /// was pushed since.
     WaitingAuthor,
@@ -42,6 +51,9 @@ impl Status {
         match self {
             Status::New => "new",
             Status::Rereview => "rereview",
+            Status::Decide => "decide",
+            Status::Reviewing => "reviewing",
+            Status::Auto => "auto",
             Status::WaitingAuthor => "waiting_author",
             Status::Approved => "approved",
             Status::Action => "action",
@@ -57,6 +69,9 @@ impl Status {
         match self {
             Status::New => "新着",
             Status::Rereview => "再レビュー",
+            Status::Decide => "要判断",
+            Status::Reviewing => "レビュー中",
+            Status::Auto => "自動進行中",
             Status::WaitingAuthor => "作者待ち",
             Status::Approved => "Approve 済み",
             Status::Action => "要対応",
@@ -72,7 +87,12 @@ impl Status {
     pub fn needs_me(&self) -> bool {
         matches!(
             self,
-            Status::New | Status::Rereview | Status::Action | Status::CiFailed | Status::Conflict
+            Status::New
+                | Status::Rereview
+                | Status::Decide
+                | Status::Action
+                | Status::CiFailed
+                | Status::Conflict
         )
     }
 
@@ -81,9 +101,12 @@ impl Status {
     }
 }
 
-pub const ALL: [Status; 10] = [
+pub const ALL: [Status; 13] = [
     Status::New,
     Status::Rereview,
+    Status::Decide,
+    Status::Reviewing,
+    Status::Auto,
     Status::WaitingAuthor,
     Status::Approved,
     Status::Action,
@@ -109,6 +132,22 @@ pub fn classify(pr: &PullRequest, login: &str) -> Option<Status> {
 }
 
 fn classify_review(pr: &PullRequest, login: &str) -> Status {
+    let base = classify_review_base(pr, login);
+    if !matches!(base, Status::New | Status::Rereview) {
+        return base;
+    }
+    // Still needs a review: automation and Claude's progress refine it.
+    if pr.policy.is_some_and(|p| p.is_auto()) {
+        return Status::Auto;
+    }
+    match &pr.verdict {
+        Some(v) if v.state == VerdictState::Reviewing => Status::Reviewing,
+        Some(v) if v.is_for(&pr.detail.head_sha) => Status::Decide,
+        _ => base,
+    }
+}
+
+fn classify_review_base(pr: &PullRequest, login: &str) -> Status {
     let d = &pr.detail;
     let mine = d
         .reviews
@@ -180,6 +219,8 @@ fn classify_mine(pr: &PullRequest, login: &str) -> Status {
 mod tests {
     use super::*;
     use crate::github::{AuthorInfo, PrDetail, Review, Thread};
+    use crate::rules::Policy;
+    use crate::verdict::Verdict;
 
     const ME: &str = "me";
 
@@ -356,6 +397,78 @@ mod tests {
         };
         assert_eq!(mine(d), Some(Status::Ready));
         assert_eq!(mine(PrDetail::default()), Some(Status::WaitingReview));
+    }
+
+    fn with(mut p: PullRequest, policy: Policy, verdict: Option<Verdict>) -> PullRequest {
+        p.policy = Some(policy);
+        p.verdict = verdict;
+        p
+    }
+
+    fn verdict(state: VerdictState, sha: &str) -> Option<Verdict> {
+        Some(Verdict {
+            state,
+            reviewed_sha: sha.into(),
+            ..Verdict::default()
+        })
+    }
+
+    #[test]
+    fn auto_policy_turns_pending_review_into_auto() {
+        let p = with(rv(true, vec![]), Policy::CommentThenApprove, None);
+        assert_eq!(classify(&p, ME), Some(Status::Auto));
+        let p = with(
+            rv(false, vec![review("me", "COMMENTED", "old")]),
+            Policy::ApproveAlways,
+            None,
+        );
+        assert_eq!(
+            classify(&p, ME),
+            Some(Status::Auto),
+            "pushed since: auto re-review"
+        );
+        let p = with(
+            rv(false, vec![review("me", "CHANGES_REQUESTED", "head")]),
+            Policy::CommentThenApprove,
+            None,
+        );
+        assert_eq!(
+            classify(&p, ME),
+            Some(Status::WaitingAuthor),
+            "must found: wait for the author"
+        );
+    }
+
+    #[test]
+    fn verdict_for_head_needs_a_decision() {
+        let p = with(
+            rv(true, vec![]),
+            Policy::Ask,
+            verdict(VerdictState::Done, "head"),
+        );
+        assert_eq!(classify(&p, ME), Some(Status::Decide));
+        let p = with(
+            rv(true, vec![]),
+            Policy::Ask,
+            verdict(VerdictState::Done, "old"),
+        );
+        assert_eq!(classify(&p, ME), Some(Status::New), "stale verdict");
+        let p = with(
+            rv(true, vec![]),
+            Policy::Ask,
+            verdict(VerdictState::Reviewing, "head"),
+        );
+        assert_eq!(classify(&p, ME), Some(Status::Reviewing));
+    }
+
+    #[test]
+    fn verdict_does_not_override_finished_reviews() {
+        let p = with(
+            rv(false, vec![review("me", "APPROVED", "head")]),
+            Policy::Ask,
+            verdict(VerdictState::Done, "head"),
+        );
+        assert_eq!(classify(&p, ME), Some(Status::Approved));
     }
 
     #[test]
