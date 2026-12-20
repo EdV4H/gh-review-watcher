@@ -4,7 +4,9 @@ use ratatui::{
     layout::{Constraint, Direction, Layout, Rect},
     style::{Color, Modifier, Style},
     text::{Line, Span},
-    widgets::{Block, Borders, Cell, Clear, List, ListItem, ListState, Paragraph, Row, Table, TableState},
+    widgets::{
+        Block, Borders, Cell, Clear, List, ListItem, ListState, Paragraph, Row, Table, TableState,
+    },
     Frame,
 };
 
@@ -28,7 +30,11 @@ pub fn draw(f: &mut Frame, app: &App) {
         Cell::from("Author"),
         Cell::from("Updated"),
     ])
-    .style(Style::default().fg(Color::Yellow).add_modifier(Modifier::BOLD));
+    .style(
+        Style::default()
+            .fg(Color::Yellow)
+            .add_modifier(Modifier::BOLD),
+    );
 
     let filtered = app.filtered_prs();
 
@@ -44,7 +50,10 @@ pub fn draw(f: &mut Frame, app: &App) {
                 Cell::from(pr.repo().to_string()),
                 Cell::from(format!("#{}", pr.number)),
                 Cell::from(pr.title.clone()),
-                Cell::from(Span::styled(pr.labels_str(), Style::default().fg(Color::Cyan))),
+                Cell::from(Span::styled(
+                    pr.labels_str(),
+                    Style::default().fg(Color::Cyan),
+                )),
                 Cell::from(pr.author().to_string()),
                 Cell::from(pr.updated_short().to_string()),
             ])
@@ -91,11 +100,16 @@ pub fn draw(f: &mut Frame, app: &App) {
         Line::from(vec![
             Span::styled(
                 " Refreshing...",
-                Style::default().fg(Color::Yellow).add_modifier(Modifier::BOLD),
+                Style::default()
+                    .fg(Color::Yellow)
+                    .add_modifier(Modifier::BOLD),
             ),
             Span::raw(format!(
                 " | {}/{} PRs | Filter: {} | Last updated: {}",
-                filtered.len(), app.prs.len(), app.filter.label(), app.last_updated
+                filtered.len(),
+                app.prs.len(),
+                app.filter.label(),
+                app.last_updated
             )),
         ])
     } else {
@@ -106,7 +120,8 @@ pub fn draw(f: &mut Frame, app: &App) {
             ),
             Span::raw(format!(
                 " | Filter: {} | Last updated: {}",
-                app.filter.label(), app.last_updated
+                app.filter.label(),
+                app.last_updated
             )),
         ])
     };
@@ -172,5 +187,10 @@ fn centered_rect(width: u16, height: u16, area: Rect) -> Rect {
     let h = height.min(area.height);
     let x = area.x + (area.width.saturating_sub(w)) / 2;
     let y = area.y + (area.height.saturating_sub(h)) / 2;
-    Rect { x, y, width: w, height: h }
+    Rect {
+        x,
+        y,
+        width: w,
+        height: h,
+    }
 }

@@ -50,7 +50,9 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
                             }
                             KeyCode::Enter => {
                                 let idx = app.action_selected;
-                                if let (Some(pr), Some(act)) = (app.selected_pr(), cfg.actions.get(idx)) {
+                                if let (Some(pr), Some(act)) =
+                                    (app.selected_pr(), cfg.actions.get(idx))
+                                {
                                     action::run_command(&act.command, pr);
                                 }
                                 app.close_action_menu();
@@ -81,16 +83,16 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
                             // Manual refresh: spawn a one-off fetch
                             app.refreshing = true;
                             let tx2 = tx.clone();
-                            tokio::task::spawn_blocking(move || {
-                                match github::fetch_review_requests() {
+                            tokio::task::spawn_blocking(
+                                move || match github::fetch_review_requests() {
                                     Ok(prs) => {
                                         let _ = tx2.send(WatcherEvent::Updated(prs));
                                     }
                                     Err(e) => {
                                         let _ = tx2.send(WatcherEvent::Error(e));
                                     }
-                                }
-                            });
+                                },
+                            );
                         }
                         _ => {}
                     }

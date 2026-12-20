@@ -16,7 +16,6 @@ pub fn expand_template(template: &str, pr: &PullRequest) -> String {
         .replace("{labels}", &shell_escape(&pr.labels_str()))
 }
 
-
 pub fn run_command(command: &str, pr: &PullRequest) {
     let expanded = expand_template(command, pr);
     log(&format!("Running: {expanded}"));
@@ -30,24 +29,27 @@ pub fn run_command(command: &str, pr: &PullRequest) {
     {
         Ok(child) => {
             // Wait for the child in a separate thread to capture stderr
-            std::thread::spawn(move || {
-                match child.wait_with_output() {
-                    Ok(output) => {
-                        if !output.status.success() {
-                            let stderr = String::from_utf8_lossy(&output.stderr);
-                            log(&format!("Command failed (exit {}): {}", output.status, stderr));
-                        } else {
-                            log("Command succeeded");
-                        }
+            std::thread::spawn(move || match child.wait_with_output() {
+                Ok(output) => {
+                    if !output.status.success() {
+                        let stderr = String::from_utf8_lossy(&output.stderr);
+                        log(&format!(
+                            "Command failed (exit {}): {}",
+                            output.status, stderr
+                        ));
+                    } else {
+                        log("Command succeeded");
                     }
-                    Err(e) => {
-                        log(&format!("Failed to wait for command: {e}"));
-                    }
+                }
+                Err(e) => {
+                    log(&format!("Failed to wait for command: {e}"));
                 }
             });
         }
         Err(e) => {
-            log(&format!("Failed to spawn command: {e}\nCommand: {expanded}"));
+            log(&format!(
+                "Failed to spawn command: {e}\nCommand: {expanded}"
+            ));
         }
     }
 }

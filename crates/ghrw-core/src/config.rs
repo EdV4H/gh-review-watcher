@@ -78,7 +78,6 @@ pub fn config_path() -> PathBuf {
         .join("config.toml")
 }
 
-
 pub fn load_config() -> Config {
     let path = config_path();
     if path.exists() {
