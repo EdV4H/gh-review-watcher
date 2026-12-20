@@ -10,7 +10,8 @@ GitHub上の自分に関係するPR（レビュー依頼・レビュー済み・
   - 自分の PR（`author:<自分>`）
   - アサイン（`assignee:<自分>`）
 - PR ごとに状態（新着・再レビュー・作者待ち・CI 失敗・マージ待ちなど）を判定して表示
-- 「今やること」「レビュー依頼」「自分の PR」の 3 タブ。各タブは自分の番の PR が上に来る
+- 「今やること」「レビュー依頼」「自分の PR」「自動で進めたもの」の 4 タブ。PR のタブは自分の番の PR が上に来る
+- `rules.toml` で「この人・このリポジトリの PR はどこまで自動で進めるか」を決め、`R` で TUI からルールを足せる
 - 新規PR検出時に任意のコマンドを実行（macOS通知、zellijペイン起動など）
 - Enter押下で選択PRに対するアクション実行
 - 時間ベースのフィルタ（All / 24h / 7d）でアクティブなPRに絞り込み
@@ -25,7 +26,8 @@ GitHub上の自分に関係するPR（レビュー依頼・レビュー済み・
 | `Enter` | 選択PRのアクション実行 (`[on_select]`) |
 | `a` | 手動アクションメニューを開く (`[[actions]]`) |
 | `r` | 今すぐ取り直す（フックや状態の保存も通常のポーリングと同じく行う） |
-| `1` / `2` / `3` | タブ切り替え（今やること / レビュー依頼 / 自分の PR） |
+| `1` / `2` / `3` / `4` | タブ切り替え（今やること / レビュー依頼 / 自分の PR / 自動で進めたもの） |
+| `R` | 選択中のレビュー依頼に合わせてルールを追加（この作者 / このリポジトリ / このラベル → 方針。見直し日は 30 日後） |
 | `Tab` | フィルタ切り替え (All → 24h → 7d) |
 
 メニュー表示中: `j`/`k` で移動、`Enter` で実行、`Esc`/`a`/`q` で閉じる。
@@ -108,7 +110,34 @@ command = "printf %s {url} | pbcopy"
 - `[[guards]]` が最優先で、当たったら必ず `ask` になります。次に `[[rules]]` を上から見て、最初に当たったものを使います。どれにも当たらなければ `[defaults] policy` を使います。
 - `review_by = 2027-01-15` を過ぎたルールは、一覧で黄色の `!` 付きになり、画面下にも出ます。ルール自体は効き続けます。
 - ルールが当たるのはレビュー側の PR だけです。自分の PR やアサインだけの PR には当たりません。
-- 方針そのものは表示とフックの絞り込み（`when = { policy = [...] }`）に使います。実際にコメントや Approve をするのはフックのコマンドです。
+- 方針そのものは表示とフックの絞り込み（`when = { policy = [...] }`）に使います。実際にコメントや Approve をするのはフックのコマンドです。例として [examples/scripts/auto-review.sh](examples/scripts/auto-review.sh) があります（下の「自動レビュー」）。
+- `R` で足したルールは `rules.toml` の末尾に追記されます（既存のルールが優先）。
+
+### 自動レビュー（auto-review）
+
+[examples/config.toml](examples/config.toml) では、方針が `ask` 以外の依頼に `auto-review` を走らせます。
+
+```toml
+[[on_new_pr]]
+name = "auto-review"
+when = { policy = ["comment_only", "comment_then_approve", "approve_always"] }
+command = "auto-review '{repo}' '{number}' '{policy}' '{rule}' >> /tmp/gh-review-watcher-auto.log 2>&1"
+
+# 作者が直して push した、ルールを足して新しく当たった → もう一度
+[[on_status_change]]
+name = "auto-rereview"
+when = { kind = "review", to = "auto" }
+command = "auto-review '{repo}' '{number}' '{policy}' '{rule}' >> /tmp/gh-review-watcher-auto.log 2>&1"
+```
+
+- Claude には PR の情報と差分のファイルだけを渡し、使えるツールは Read / Grep / Glob に限ります。Bash も GitHub への書き込みも許可しません（`--dangerously-skip-permissions` は使いません）。
+- GitHub へ書くのはスクリプト自身の `gh api` だけで、内容はレビュー 1 件（COMMENT か APPROVE）です。Approve はレビューした commit に固定し、レビュー中に head が動いたら書かずに 1 回だけやり直します。
+- must があれば COMMENT のレビューになるので、依頼は外れて「作者待ち」になります。作者が push すると「自動進行中」に戻り、`auto-rereview` でもう一度見ます。
+- 判定は判定ファイルに書き、行った操作は `gh-review-watcher record-action` で記録します。記録は「自動で進めたもの」タブに出ます。
+
+```sh
+gh-review-watcher record-action <owner/repo> <number> <action> [--policy P] [--rule R] [--sha SHA] [--note TEXT]
+```
 
 ### Claude の判定ファイル
 

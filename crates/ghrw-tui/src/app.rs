@@ -1,5 +1,7 @@
 use chrono::{DateTime, Local, Utc};
 use ghrw_core::github::{PrKind, PullRequest};
+use ghrw_core::rules::{Policy, RuleTarget};
+use ghrw_core::store::AutoAction;
 use std::cmp::Reverse;
 
 /// Which slice of the list is shown. Switched with 1-3.
@@ -11,16 +13,19 @@ pub enum Tab {
     Review,
     /// The viewer's own PRs.
     Mine,
+    /// What automation did on its own (comments, approvals).
+    Auto,
 }
 
 impl Tab {
-    pub const ALL: [Tab; 3] = [Tab::Today, Tab::Review, Tab::Mine];
+    pub const ALL: [Tab; 4] = [Tab::Today, Tab::Review, Tab::Mine, Tab::Auto];
 
     pub fn label(&self) -> &'static str {
         match self {
             Tab::Today => "今やること",
             Tab::Review => "レビュー依頼",
             Tab::Mine => "自分の PR",
+            Tab::Auto => "自動で進めたもの",
         }
     }
 
@@ -29,7 +34,102 @@ impl Tab {
             Tab::Today => pr.status.is_some_and(|s| s.needs_me()),
             Tab::Review => pr.kind != PrKind::Mine,
             Tab::Mine => pr.kind == PrKind::Mine,
+            Tab::Auto => false,
         }
+    }
+}
+
+/// Policies offered when adding a rule, most common first.
+pub const RULE_POLICIES: [Policy; 4] = [
+    Policy::CommentThenApprove,
+    Policy::CommentOnly,
+    Policy::ApproveAlways,
+    Policy::Ask,
+];
+
+/// Days until a rule added from the TUI should be reviewed.
+pub const RULE_REVIEW_DAYS: i64 = 30;
+
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum RuleStage {
+    Target,
+    Policy,
+}
+
+/// The two-step "add a rule for this PR" popup (key `R`).
+#[derive(Debug, Clone)]
+pub struct RuleDialog {
+    pub pr_label: String,
+    pub targets: Vec<RuleTarget>,
+    pub stage: RuleStage,
+    pub target: usize,
+    pub policy: usize,
+}
+
+impl RuleDialog {
+    pub fn for_pr(pr: &PullRequest) -> Option<Self> {
+        if pr.kind != PrKind::Review {
+            return None;
+        }
+        let mut targets = vec![
+            RuleTarget::Author(pr.author().to_string()),
+            RuleTarget::Repo(pr.repo().to_string()),
+        ];
+        targets.extend(pr.labels.iter().map(|l| RuleTarget::Label(l.name.clone())));
+        Some(Self {
+            pr_label: format!("{}#{}", pr.repo(), pr.number),
+            targets,
+            stage: RuleStage::Target,
+            target: 0,
+            policy: 0,
+        })
+    }
+
+    fn len(&self) -> usize {
+        match self.stage {
+            RuleStage::Target => self.targets.len(),
+            RuleStage::Policy => RULE_POLICIES.len(),
+        }
+    }
+
+    fn cursor(&mut self) -> &mut usize {
+        match self.stage {
+            RuleStage::Target => &mut self.target,
+            RuleStage::Policy => &mut self.policy,
+        }
+    }
+
+    pub fn down(&mut self) {
+        let max = self.len().saturating_sub(1);
+        let c = self.cursor();
+        *c = (*c + 1).min(max);
+    }
+
+    pub fn up(&mut self) {
+        let c = self.cursor();
+        *c = c.saturating_sub(1);
+    }
+
+    /// Enter: move to the policy step, or return the finished choice.
+    pub fn confirm(&mut self) -> Option<(RuleTarget, Policy)> {
+        match self.stage {
+            RuleStage::Target => {
+                self.stage = RuleStage::Policy;
+                None
+            }
+            RuleStage::Policy => Some((
+                self.targets[self.target].clone(),
+                RULE_POLICIES[self.policy],
+            )),
+        }
+    }
+}
+
+pub fn target_label(t: &RuleTarget) -> String {
+    match t {
+        RuleTarget::Author(v) => format!("この作者: {v}"),
+        RuleTarget::Repo(v) => format!("このリポジトリ: {v}"),
+        RuleTarget::Label(v) => format!("このラベル: {v}"),
     }
 }
 
@@ -65,6 +165,10 @@ pub struct App {
     pub error: Option<String>,
     /// Non-fatal notices from the watcher (rules problems, expired rules).
     pub warnings: Vec<String>,
+    /// One-off message from the last user action (e.g. a rule was added).
+    pub notice: Option<String>,
+    pub auto_actions: Vec<AutoAction>,
+    pub rule_dialog: Option<RuleDialog>,
     pub should_quit: bool,
     pub refreshing: bool,
     pub filter: Filter,
@@ -83,6 +187,9 @@ impl App {
             last_updated: "never".to_string(),
             error: None,
             warnings: Vec::new(),
+            notice: None,
+            auto_actions: Vec::new(),
+            rule_dialog: None,
             should_quit: false,
             refreshing: false,
             filter: Filter::All,
@@ -124,7 +231,7 @@ impl App {
         self.error = None;
         self.refreshing = false;
         // Keep selection in bounds
-        let len = self.filtered_prs().len();
+        let len = self.row_count();
         if self.selected >= len {
             self.selected = len.saturating_sub(1);
         }
@@ -150,6 +257,9 @@ impl App {
 
     /// PRs in `tab` that pass the time filter.
     pub fn count_in(&self, tab: Tab) -> usize {
+        if tab == Tab::Auto {
+            return self.auto_actions.len();
+        }
         self.prs
             .iter()
             .filter(|pr| tab.contains(pr) && self.in_time_window(pr))
@@ -180,8 +290,16 @@ impl App {
         self.selected = 0;
     }
 
+    fn row_count(&self) -> usize {
+        if self.tab == Tab::Auto {
+            self.auto_actions.len()
+        } else {
+            self.filtered_prs().len()
+        }
+    }
+
     pub fn next(&mut self) {
-        let len = self.filtered_prs().len();
+        let len = self.row_count();
         if len > 0 {
             self.selected = (self.selected + 1).min(len - 1);
         }
@@ -193,8 +311,27 @@ impl App {
         }
     }
 
+    /// The selected PR. On the automation tab, the PR of the selected action
+    /// if it is still listed.
     pub fn selected_pr(&self) -> Option<&PullRequest> {
+        if self.tab == Tab::Auto {
+            let a = self.auto_actions.get(self.selected)?;
+            return self
+                .prs
+                .iter()
+                .find(|p| p.repo() == a.repo && p.number == a.number);
+        }
         self.filtered_prs().get(self.selected).copied()
+    }
+
+    pub fn open_rule_dialog(&mut self) {
+        match self.selected_pr().map(RuleDialog::for_pr) {
+            Some(Some(d)) => self.rule_dialog = Some(d),
+            Some(None) => {
+                self.notice = Some("ルールはレビュー依頼の PR にだけ付けられます".into());
+            }
+            None => {}
+        }
     }
 
     pub fn toggle_filter(&mut self) {
@@ -254,6 +391,45 @@ mod tests {
         app.set_tab(Tab::Mine);
         assert_eq!(numbers(&app), vec![3, 4]);
         assert_eq!(app.count_in(Tab::Today), 3);
+    }
+
+    #[test]
+    fn rule_dialog_walks_target_then_policy() {
+        let mut p = pr(1, PrKind::Review, None, "");
+        p.author.login = "alice".into();
+        p.repository.name_with_owner = "o/r".into();
+        p.labels = vec![ghrw_core::github::LabelInfo {
+            name: "yolo".into(),
+            color: String::new(),
+        }];
+        let mut d = RuleDialog::for_pr(&p).unwrap();
+        assert_eq!(d.targets.len(), 3);
+        d.down();
+        d.down();
+        d.down();
+        assert_eq!(d.target, 2, "clamped to the last target");
+        assert!(d.confirm().is_none());
+        d.down();
+        let (target, policy) = d.confirm().unwrap();
+        assert_eq!(target, RuleTarget::Label("yolo".into()));
+        assert_eq!(policy, Policy::CommentOnly);
+        assert!(RuleDialog::for_pr(&pr(2, PrKind::Mine, None, "")).is_none());
+    }
+
+    #[test]
+    fn auto_tab_lists_actions() {
+        let mut app = App::new();
+        app.auto_actions = vec![AutoAction {
+            repo: "o/r".into(),
+            number: 9,
+            ..AutoAction::default()
+        }];
+        let mut listed = pr(9, PrKind::Review, Some(Status::Approved), "");
+        listed.repository.name_with_owner = "o/r".into();
+        app.update_prs(vec![listed]);
+        app.set_tab(Tab::Auto);
+        assert_eq!(app.count_in(Tab::Auto), 1);
+        assert_eq!(app.selected_pr().map(|p| p.number), Some(9));
     }
 
     #[test]

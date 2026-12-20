@@ -1,4 +1,4 @@
-use crate::app::{App, Tab};
+use crate::app::{target_label, App, RuleDialog, RuleStage, Tab, RULE_POLICIES};
 use ghrw_core::github::{PrKind, PullRequest};
 use ghrw_core::status::Status;
 use ratatui::{
@@ -103,7 +103,7 @@ pub fn draw(f: &mut Frame, app: &App) {
     let widths = [
         Constraint::Length(9),
         Constraint::Length(13),
-        Constraint::Length(22),
+        Constraint::Length(26),
         Constraint::Length(9),
         Constraint::Percentage(15),
         Constraint::Length(7),
@@ -131,10 +131,19 @@ pub fn draw(f: &mut Frame, app: &App) {
     if !filtered.is_empty() {
         state.select(Some(app.selected));
     }
-    f.render_stateful_widget(table, table_area, &mut state);
+    if app.tab == Tab::Auto {
+        draw_auto_actions(f, app, table_area);
+    } else {
+        f.render_stateful_widget(table, table_area, &mut state);
+    }
 
     // Status bar
-    let status = if app.error.is_none() && !app.warnings.is_empty() {
+    let status = if let (None, Some(notice)) = (&app.error, &app.notice) {
+        Line::from(vec![Span::styled(
+            format!(" {notice}"),
+            Style::default().fg(Color::Green),
+        )])
+    } else if app.error.is_none() && !app.warnings.is_empty() {
         Line::from(vec![
             Span::styled(
                 " ! ",
@@ -200,14 +209,20 @@ pub fn draw(f: &mut Frame, app: &App) {
         Span::raw(":open "),
         Span::styled("r", Style::default().fg(Color::Cyan)),
         Span::raw(":refresh "),
-        Span::styled("1-3", Style::default().fg(Color::Cyan)),
+        Span::styled("1-4", Style::default().fg(Color::Cyan)),
         Span::raw(":tab "),
         Span::styled("Tab", Style::default().fg(Color::Cyan)),
         Span::raw(":filter "),
         Span::styled("a", Style::default().fg(Color::Cyan)),
-        Span::raw(":actions"),
+        Span::raw(":actions "),
+        Span::styled("R", Style::default().fg(Color::Cyan)),
+        Span::raw(":rule"),
     ]);
     f.render_widget(Paragraph::new(help), help_area);
+
+    if let Some(dialog) = &app.rule_dialog {
+        draw_rule_dialog(f, dialog);
+    }
 
     // Manual-action popup menu (opened with `a`).
     if app.show_action_menu && !app.action_names.is_empty() {
@@ -288,6 +303,118 @@ fn status_style(st: Status) -> Style {
 }
 
 /// A rectangle of the given width/height centered within `area`.
+fn draw_auto_actions(f: &mut Frame, app: &App, area: Rect) {
+    let header = Row::new([
+        "When", "Action", "Repo", "#", "Rule", "Policy", "SHA", "Note",
+    ])
+    .style(
+        Style::default()
+            .fg(Color::Yellow)
+            .add_modifier(Modifier::BOLD),
+    );
+    let rows: Vec<Row> = app
+        .auto_actions
+        .iter()
+        .map(|a| {
+            let when = chrono::DateTime::parse_from_rfc3339(&a.at)
+                .map(|t| {
+                    t.with_timezone(&chrono::Local)
+                        .format("%m-%d %H:%M")
+                        .to_string()
+                })
+                .unwrap_or_else(|_| a.at.clone());
+            let action_style = match a.action.as_str() {
+                "approve" => Style::default().fg(Color::Green),
+                "comment" => Style::default().fg(Color::Cyan),
+                _ => Style::default().fg(Color::Gray),
+            };
+            Row::new(vec![
+                Cell::from(when),
+                Cell::from(a.action.clone()).style(action_style),
+                Cell::from(a.repo.clone()),
+                Cell::from(format!("#{}", a.number)),
+                Cell::from(a.rule.clone()),
+                Cell::from(a.policy.clone()),
+                Cell::from(a.sha.chars().take(7).collect::<String>()),
+                Cell::from(a.note.clone()),
+            ])
+        })
+        .collect();
+    let widths = [
+        Constraint::Length(12),
+        Constraint::Length(9),
+        Constraint::Percentage(18),
+        Constraint::Length(7),
+        Constraint::Length(18),
+        Constraint::Length(21),
+        Constraint::Length(8),
+        Constraint::Min(10),
+    ];
+    let table = Table::new(rows, widths)
+        .header(header)
+        .block(
+            Block::default()
+                .borders(Borders::ALL)
+                .title(" 自動で進めたもの "),
+        )
+        .row_highlight_style(
+            Style::default()
+                .bg(Color::DarkGray)
+                .add_modifier(Modifier::BOLD),
+        )
+        .highlight_symbol(">> ");
+    let mut state = TableState::default();
+    if !app.auto_actions.is_empty() {
+        state.select(Some(app.selected));
+    }
+    f.render_stateful_widget(table, area, &mut state);
+}
+
+fn draw_rule_dialog(f: &mut Frame, dialog: &RuleDialog) {
+    let (title, items, selected): (String, Vec<String>, usize) = match dialog.stage {
+        RuleStage::Target => (
+            format!(" {} に当てるルール: 対象 ", dialog.pr_label),
+            dialog.targets.iter().map(target_label).collect(),
+            dialog.target,
+        ),
+        RuleStage::Policy => (
+            format!(" {} の方針 ", target_label(&dialog.targets[dialog.target])),
+            RULE_POLICIES
+                .iter()
+                .map(|p| format!("{} ({})", p.label(), p.id()))
+                .collect(),
+            dialog.policy,
+        ),
+    };
+    let width = items
+        .iter()
+        .map(|i| i.chars().count() * 2)
+        .chain([title.chars().count() * 2])
+        .max()
+        .unwrap_or(20)
+        .clamp(30, 90) as u16
+        + 4;
+    let height = items.len() as u16 + 3;
+    let area = centered_rect(width, height, f.area());
+    let list = List::new(items.into_iter().map(ListItem::new).collect::<Vec<_>>())
+        .block(
+            Block::default()
+                .borders(Borders::ALL)
+                .title(title)
+                .title_bottom(" Enter:次へ / 追加  Esc:やめる "),
+        )
+        .highlight_style(
+            Style::default()
+                .bg(Color::DarkGray)
+                .add_modifier(Modifier::BOLD),
+        )
+        .highlight_symbol("> ");
+    let mut state = ListState::default();
+    state.select(Some(selected));
+    f.render_widget(Clear, area);
+    f.render_stateful_widget(list, area, &mut state);
+}
+
 fn centered_rect(width: u16, height: u16, area: Rect) -> Rect {
     let w = width.min(area.width);
     let h = height.min(area.height);

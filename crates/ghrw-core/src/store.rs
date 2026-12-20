@@ -11,7 +11,7 @@ use crate::status::Status;
 use rusqlite::{params, Connection};
 use std::path::{Path, PathBuf};
 
-const SCHEMA_VERSION: i64 = 1;
+const SCHEMA_VERSION: i64 = 2;
 
 const SCHEMA: &str = "
 CREATE TABLE IF NOT EXISTS prs (
@@ -45,6 +45,18 @@ CREATE TABLE IF NOT EXISTS status_changes (
     from_status TEXT,
     to_status   TEXT,
     head_sha    TEXT    NOT NULL
+);
+-- Version 2: what automation did on its own (comment, approve, ...).
+CREATE TABLE IF NOT EXISTS auto_actions (
+    id      INTEGER PRIMARY KEY,
+    at      TEXT    NOT NULL,
+    repo    TEXT    NOT NULL,
+    number  INTEGER NOT NULL,
+    action  TEXT    NOT NULL,
+    policy  TEXT    NOT NULL,
+    rule    TEXT    NOT NULL,
+    sha     TEXT    NOT NULL,
+    note    TEXT    NOT NULL
 );
 CREATE TABLE IF NOT EXISTS meta (
     key   TEXT PRIMARY KEY,
@@ -82,6 +94,9 @@ impl Store {
         }
         let conn = Connection::open(path)
             .map_err(|e| format!("Failed to open {}: {e}", path.display()))?;
+        // The watcher and `record-action` can write at the same time.
+        conn.busy_timeout(std::time::Duration::from_secs(5))
+            .map_err(|e| e.to_string())?;
         Self::init(conn)
     }
 
@@ -295,6 +310,77 @@ pub struct ChangeRecord {
     pub to: Option<Status>,
 }
 
+/// Something automation did on its own, recorded by the hook that did it
+/// (`gh-review-watcher record-action`).
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct AutoAction {
+    /// RFC 3339; filled in by [`Store::record_action`] when empty.
+    pub at: String,
+    pub repo: String,
+    pub number: u64,
+    /// e.g. `comment`, `approve`, `skip`.
+    pub action: String,
+    pub policy: String,
+    pub rule: String,
+    /// The commit the action was pinned to.
+    pub sha: String,
+    /// Free text, e.g. a comment URL or why it was skipped.
+    pub note: String,
+}
+
+impl Store {
+    pub fn record_action(&self, a: &AutoAction) -> Result<(), String> {
+        let at = if a.at.is_empty() {
+            chrono::Utc::now().to_rfc3339()
+        } else {
+            a.at.clone()
+        };
+        self.conn
+            .execute(
+                "INSERT INTO auto_actions (at, repo, number, action, policy, rule, sha, note)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)",
+                params![
+                    at,
+                    a.repo,
+                    a.number as i64,
+                    a.action,
+                    a.policy,
+                    a.rule,
+                    a.sha,
+                    a.note
+                ],
+            )
+            .map(|_| ())
+            .map_err(|e| e.to_string())
+    }
+
+    /// Most recent automatic actions, newest first.
+    pub fn recent_actions(&self, limit: usize) -> Result<Vec<AutoAction>, String> {
+        let mut stmt = self
+            .conn
+            .prepare(
+                "SELECT at, repo, number, action, policy, rule, sha, note FROM auto_actions
+                 ORDER BY id DESC LIMIT ?1",
+            )
+            .map_err(|e| e.to_string())?;
+        let rows = stmt
+            .query_map([limit as i64], |r| {
+                Ok(AutoAction {
+                    at: r.get(0)?,
+                    repo: r.get(1)?,
+                    number: r.get::<_, i64>(2)? as u64,
+                    action: r.get(3)?,
+                    policy: r.get(4)?,
+                    rule: r.get(5)?,
+                    sha: r.get(6)?,
+                    note: r.get(7)?,
+                })
+            })
+            .map_err(|e| e.to_string())?;
+        rows.collect::<Result<_, _>>().map_err(|e| e.to_string())
+    }
+}
+
 #[derive(serde::Serialize, serde::Deserialize)]
 struct StoredLabel {
     name: String,
@@ -431,6 +517,37 @@ mod tests {
         drop(store);
         assert!(Store::open(&path).unwrap().load().unwrap().seeded);
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn records_auto_actions_newest_first() {
+        let store = Store::open_in_memory().unwrap();
+        for (n, action) in [(1, "comment"), (1, "approve")] {
+            store
+                .record_action(&AutoAction {
+                    repo: "o/r".into(),
+                    number: n,
+                    action: action.into(),
+                    policy: "comment_then_approve".into(),
+                    rule: "alchemy".into(),
+                    sha: "abc".into(),
+                    ..AutoAction::default()
+                })
+                .unwrap();
+        }
+        let got = store.recent_actions(10).unwrap();
+        assert_eq!(got.len(), 2);
+        assert_eq!(got[0].action, "approve");
+        assert!(!got[0].at.is_empty());
+    }
+
+    #[test]
+    fn upgrades_version_1_database() {
+        let conn = Connection::open_in_memory().unwrap();
+        conn.execute_batch("CREATE TABLE prs (repo TEXT); PRAGMA user_version = 1;")
+            .unwrap();
+        let store = Store::init(conn).unwrap();
+        assert!(store.recent_actions(1).unwrap().is_empty());
     }
 
     #[test]

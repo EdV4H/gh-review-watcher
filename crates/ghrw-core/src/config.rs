@@ -264,6 +264,7 @@ mod tests {
         ] {
             let cfg: Config = toml::from_str(text).unwrap_or_else(|e| panic!("{name}: {e}"));
             assert!(cfg.interval > 0, "{name}");
+            assert!(cfg.warnings().is_empty(), "{name}: {:?}", cfg.warnings());
         }
     }
 

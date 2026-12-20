@@ -367,6 +367,91 @@ impl Rules {
     }
 }
 
+/// What a rule added from a UI matches on.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum RuleTarget {
+    Author(String),
+    Repo(String),
+    Label(String),
+}
+
+impl RuleTarget {
+    fn key(&self) -> (&'static str, &str) {
+        match self {
+            RuleTarget::Author(v) => ("author", v),
+            RuleTarget::Repo(v) => ("repo", v),
+            RuleTarget::Label(v) => ("labels", v),
+        }
+    }
+
+    /// e.g. `author-takuya-0826`.
+    fn base_id(&self) -> String {
+        let (key, value) = self.key();
+        let mut slug = String::new();
+        for c in value.chars() {
+            if c.is_ascii_alphanumeric() {
+                slug.push(c.to_ascii_lowercase());
+            } else if !slug.ends_with('-') {
+                slug.push('-');
+            }
+        }
+        format!("{}-{}", key.trim_end_matches('s'), slug.trim_matches('-'))
+    }
+}
+
+/// Append a `[[rules]]` entry for `target` to the rules file at `path`
+/// (creating it if needed) and return the new rule's id. The rule goes last,
+/// so existing guards and rules keep priority. Nothing is written if the
+/// existing file does not parse.
+pub fn append_rule(
+    path: &Path,
+    target: &RuleTarget,
+    policy: Policy,
+    review_by: Option<NaiveDate>,
+) -> Result<String, String> {
+    let current = match std::fs::read_to_string(path) {
+        Ok(t) => t,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => String::new(),
+        Err(e) => return Err(format!("Failed to read {}: {e}", path.display())),
+    };
+    let existing = Rules::parse(&current)?;
+    let ids: std::collections::HashSet<&str> = existing
+        .guards
+        .iter()
+        .chain(&existing.rules)
+        .map(|r| r.id.as_str())
+        .collect();
+    let base = target.base_id();
+    let id = std::iter::once(base.clone())
+        .chain((2..).map(|n| format!("{base}-{n}")))
+        .find(|c| !ids.contains(c.as_str()))
+        .expect("an unused id exists");
+
+    let (key, value) = target.key();
+    let quote = |s: &str| toml::Value::String(s.to_string()).to_string();
+    let mut entry = format!(
+        "\n[[rules]]\nid = {}\n{key} = [{}]\npolicy = {}\n",
+        quote(&id),
+        quote(value),
+        quote(policy.id())
+    );
+    if let Some(d) = review_by {
+        entry.push_str(&format!("review_by = {}\n", d.format("%Y-%m-%d")));
+    }
+    let mut updated = current.clone();
+    if !updated.is_empty() && !updated.ends_with('\n') {
+        updated.push('\n');
+    }
+    updated.push_str(&entry);
+    Rules::parse(&updated)?;
+    if let Some(dir) = path.parent() {
+        std::fs::create_dir_all(dir).map_err(|e| e.to_string())?;
+    }
+    std::fs::write(path, updated)
+        .map_err(|e| format!("Failed to write {}: {e}", path.display()))?;
+    Ok(id)
+}
+
 pub fn rules_path() -> PathBuf {
     crate::config::config_path().with_file_name("rules.toml")
 }
@@ -614,6 +699,50 @@ mod tests {
             let err = Rules::parse(text).unwrap_err();
             assert!(err.contains(needle), "{needle}: {err}");
         }
+    }
+
+    #[test]
+    fn append_rule_adds_a_last_rule_with_unique_id() {
+        let dir = std::env::temp_dir().join(format!("ghrw-append-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let path = dir.join("rules.toml");
+        let target = RuleTarget::Author("Takuya-0826".into());
+        let id = append_rule(
+            &path,
+            &target,
+            Policy::CommentThenApprove,
+            Some(day("2027-01-20")),
+        )
+        .unwrap();
+        assert_eq!(id, "author-takuya-0826");
+        let id2 = append_rule(&path, &target, Policy::ApproveAlways, None).unwrap();
+        assert_eq!(id2, "author-takuya-0826-2");
+        let label = RuleTarget::Label("needs \"review\"".into());
+        assert_eq!(
+            append_rule(&path, &label, Policy::CommentOnly, None).unwrap(),
+            "label-needs-review"
+        );
+
+        let rules = Rules::parse(&std::fs::read_to_string(&path).unwrap()).unwrap();
+        // The first matching rule wins, so the earlier one still applies.
+        assert_eq!(
+            eval(&rules, &pr("takuya-0826", "x")),
+            (
+                Policy::CommentThenApprove,
+                Some("author-takuya-0826".into())
+            )
+        );
+        assert!(rules
+            .expired(day("2027-01-21"))
+            .contains(&"author-takuya-0826"));
+
+        std::fs::write(&path, "[[rules]]\nid = \"broken\"\n").unwrap();
+        assert!(append_rule(&path, &target, Policy::Ask, None).is_err());
+        assert_eq!(
+            std::fs::read_to_string(&path).unwrap(),
+            "[[rules]]\nid = \"broken\"\n"
+        );
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]
