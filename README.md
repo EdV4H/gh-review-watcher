@@ -91,15 +91,51 @@ command = "printf %s {url} | pbcopy"
 
 ### フックの種類
 
-フックの対象は、これまでどおり**レビュー依頼とアサインの PR だけ**です。自分の PR やレビュー済みの PR が一覧に増えても、フックが走るタイミングは変わりません。
+`on_new_pr`・`on_poll`・`on_remove` の対象は、これまでどおり**レビュー依頼とアサインの PR だけ**です。自分の PR やレビュー済みの PR が一覧に増えても、これらが走るタイミングは変わりません。`on_status_change` だけは全種別の PR が対象です。
 
 | フック | タイミング | 対象 |
 |--------|-----------|------|
 | `[[on_new_pr]]` | 新しいレビュー依頼を検出した時 | 検出されたPR |
 | `[[on_poll]]` | 毎ポーリング（PRごとに1回） | 依頼中の全PR |
 | `[[on_remove]]` | レビュー依頼・アサインから外れた時（マージ・クローズ・レビュー提出・依頼解除等） | 外れたPR |
+| `[[on_status_change]]` | 前回のポーリングから状態が変わった時 | 状態が変わったPR（自分の PR も含む） |
 | `[on_select]` | Enter押下時（既定の1アクション） | 選択中のPR |
 | `[[actions]]` | `a` で開くメニューから選択実行（複数可） | 選択中のPR |
+
+### `when` で絞る
+
+`[[on_new_pr]]` `[[on_poll]]` `[[on_remove]]` `[[on_status_change]]` には `when` を付けられます。指定したリストに PR の値が含まれるときだけ走ります（書いていない項目は何でも通る）。
+
+```toml
+# 自分の PR が CI 失敗・コンフリクトになったら通知
+[[on_status_change]]
+name = "notify-mine"
+command = "osascript -e 'display notification \"{status}: {title}\" with title \"{repo}#{number}\"'"
+when = { kind = ["mine"], status = ["ci_failed", "conflict", "action"] }
+
+# 作者が直して再レビューになったら通知
+[[on_status_change]]
+name = "notify-rereview"
+command = "osascript -e 'display notification \"{title}\" with title \"再レビュー {repo}#{number}\"'"
+when = { kind = ["review"], status = ["rereview"] }
+```
+
+| キー | 値 |
+|------|----|
+| `kind` | `review` / `mine` / `assigned` |
+| `status` | 状態の id（上の表） |
+| `prev_status` | 変化する前の状態の id（`on_status_change` 向け） |
+
+知らない値を書くと起動時に警告します（そのままでは一度も当たらないため）。
+
+### 状態の保存
+
+既知の PR、状態、`on_poll` を実行済みの PR、状態変化の履歴を SQLite に保存します。場所は `$XDG_STATE_HOME/gh-review-watcher/state.db`（未設定なら `~/.local/state/gh-review-watcher/state.db`）です。
+
+- 止めている間に来たレビュー依頼も、次に起動したときに `on_new_pr` が走ります。
+- 再起動しても、同じ PR に `on_poll` がもう一度走ることはありません。
+- 初めて起動したとき（DB が空のとき）は、今開いている PR を既知として記録するだけで、フックは走りません。
+- 保存をやり直したいときは `state.db` を消してください。
 
 ### テンプレート変数
 
@@ -114,6 +150,7 @@ command = "printf %s {url} | pbcopy"
 | `{kind}` | 種別（`review` / `mine` / `assigned`） |
 | `{status}` | 状態の id（上の表。アサインだけの PR は空） |
 | `{head_sha}` | head の commit SHA |
+| `{prev_status}` | 変化する前の状態の id（`on_status_change` のみ。ほかは空） |
 
 ### 設定例
 
@@ -151,7 +188,7 @@ Cargo workspace です。UI に依存しない処理は `ghrw-core` に置き、
 
 | crate | 役割 |
 |-------|------|
-| `crates/ghrw-core` | PR の取得（`github`、`gh api graphql`）、状態の判定（`status`）、設定の読み込み、テンプレート展開とフック実行、ポーリングごとの差分判定（`poll`）、ポーリングのループ（`watcher`） |
+| `crates/ghrw-core` | PR の取得（`github`、`gh api graphql`）、状態の判定（`status`）、設定の読み込み、テンプレート展開とフック実行、ポーリングごとの差分判定（`poll`）、状態の保存（`store`、SQLite）、ポーリングのループ（`watcher`） |
 | `crates/ghrw-tui` | TUI（バイナリ名 `gh-review-watcher`） |
 
 ```bash

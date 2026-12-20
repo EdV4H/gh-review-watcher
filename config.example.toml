@@ -28,6 +28,12 @@ command = """zellij action new-pane --stacked --near-current-pane --name 'Review
 name = "yolo-review"
 command = """echo {labels} | grep -q yolo && claude --dangerously-skip-permissions -p '/yolo-review {number} {repo}'"""
 
+# 状態が変わった時: 自分の PR が CI 失敗・コンフリクト・要対応になったら通知
+[[on_status_change]]
+name = "notify-mine"
+command = "osascript -e 'display notification \"{status}: {title}\" with title \"{repo}#{number}\"'"
+when = { kind = ["mine"], status = ["ci_failed", "conflict", "action"] }
+
 # Enter押下時: ブラウザでPRを開く
 [on_select]
 command = "open {url}"
