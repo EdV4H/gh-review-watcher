@@ -75,9 +75,23 @@ jobs:
           python .github/scripts/validate_graphql.py /tmp/schema.graphql crates/ghrw-core/src/github/prs.graphql
 
   shellcheck:
-    name: ShellCheck (examples/scripts)
+    name: ShellCheck
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v6
       - name: shellcheck
-        run: shellcheck -S warning examples/scripts/*.sh
+        run: shellcheck -S warning examples/scripts/*.sh gui/macos/scripts/*.sh
+
+  macos-gui:
+    name: macOS menu bar app (Swift)
+    runs-on: macos-latest
+    steps:
+      - uses: actions/checkout@v6
+      - name: Swift version
+        run: swift --version
+      - name: Build
+        run: swift build --package-path gui/macos
+      - name: Test
+        run: swift test --package-path gui/macos
+      - name: Bundle
+        run: gui/macos/scripts/bundle.sh
