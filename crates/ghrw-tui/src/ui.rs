@@ -1,5 +1,6 @@
-use crate::app::App;
+use crate::app::{App, Tab};
 use ghrw_core::github::PrKind;
+use ghrw_core::status::Status;
 use ratatui::{
     layout::{Constraint, Direction, Layout, Rect},
     style::{Color, Modifier, Style},
@@ -14,15 +15,36 @@ pub fn draw(f: &mut Frame, app: &App) {
     let chunks = Layout::default()
         .direction(Direction::Vertical)
         .constraints([
+            Constraint::Length(1),
             Constraint::Min(5),
             Constraint::Length(1),
             Constraint::Length(1),
         ])
         .split(f.area());
+    let (tabs_area, table_area, status_area, help_area) =
+        (chunks[0], chunks[1], chunks[2], chunks[3]);
+
+    // Tabs
+    let mut tab_spans = vec![Span::raw(" ")];
+    for (i, tab) in Tab::ALL.iter().enumerate() {
+        let text = format!(" {} {} ({}) ", i + 1, tab.label(), app.count_in(*tab));
+        let style = if *tab == app.tab {
+            Style::default()
+                .fg(Color::Black)
+                .bg(Color::Yellow)
+                .add_modifier(Modifier::BOLD)
+        } else {
+            Style::default().fg(Color::Gray)
+        };
+        tab_spans.push(Span::styled(text, style));
+        tab_spans.push(Span::raw(" "));
+    }
+    f.render_widget(Paragraph::new(Line::from(tab_spans)), tabs_area);
 
     // PR Table
     let header = Row::new(vec![
         Cell::from("Kind"),
+        Cell::from("Status"),
         Cell::from("Repo"),
         Cell::from("#"),
         Cell::from("Title"),
@@ -43,10 +65,16 @@ pub fn draw(f: &mut Frame, app: &App) {
         .map(|pr| {
             let kind_cell = Cell::from(pr.kind.label()).style(match pr.kind {
                 PrKind::Review => Style::default().fg(Color::Magenta),
+                PrKind::Mine => Style::default().fg(Color::Green),
                 PrKind::Assignee => Style::default().fg(Color::Blue),
             });
+            let status_cell = match pr.status {
+                Some(st) => Cell::from(st.label()).style(status_style(st)),
+                None => Cell::from("-").style(Style::default().fg(Color::DarkGray)),
+            };
             Row::new(vec![
                 kind_cell,
+                status_cell,
                 Cell::from(pr.repo().to_string()),
                 Cell::from(format!("#{}", pr.number)),
                 Cell::from(pr.title.clone()),
@@ -61,7 +89,8 @@ pub fn draw(f: &mut Frame, app: &App) {
         .collect();
 
     let widths = [
-        Constraint::Length(10),
+        Constraint::Length(9),
+        Constraint::Length(13),
         Constraint::Percentage(15),
         Constraint::Length(7),
         Constraint::Percentage(30),
@@ -75,7 +104,7 @@ pub fn draw(f: &mut Frame, app: &App) {
         .block(
             Block::default()
                 .borders(Borders::ALL)
-                .title(" Review Requests & Assigned PRs "),
+                .title(format!(" {} ", app.tab.label())),
         )
         .row_highlight_style(
             Style::default()
@@ -88,7 +117,7 @@ pub fn draw(f: &mut Frame, app: &App) {
     if !filtered.is_empty() {
         state.select(Some(app.selected));
     }
-    f.render_stateful_widget(table, chunks[0], &mut state);
+    f.render_stateful_widget(table, table_area, &mut state);
 
     // Status bar
     let status = if let Some(ref err) = app.error {
@@ -125,7 +154,7 @@ pub fn draw(f: &mut Frame, app: &App) {
             )),
         ])
     };
-    f.render_widget(Paragraph::new(status), chunks[1]);
+    f.render_widget(Paragraph::new(status), status_area);
 
     // Keybinds help
     let help = Line::from(vec![
@@ -137,12 +166,14 @@ pub fn draw(f: &mut Frame, app: &App) {
         Span::raw(":open "),
         Span::styled("r", Style::default().fg(Color::Cyan)),
         Span::raw(":refresh "),
+        Span::styled("1-3", Style::default().fg(Color::Cyan)),
+        Span::raw(":tab "),
         Span::styled("Tab", Style::default().fg(Color::Cyan)),
         Span::raw(":filter "),
         Span::styled("a", Style::default().fg(Color::Cyan)),
         Span::raw(":actions"),
     ]);
-    f.render_widget(Paragraph::new(help), chunks[2]);
+    f.render_widget(Paragraph::new(help), help_area);
 
     // Manual-action popup menu (opened with `a`).
     if app.show_action_menu && !app.action_names.is_empty() {
@@ -178,6 +209,19 @@ pub fn draw(f: &mut Frame, app: &App) {
         state.select(Some(app.action_selected));
         f.render_widget(Clear, area); // clear the area behind the popup
         f.render_stateful_widget(list, area, &mut state);
+    }
+}
+
+fn status_style(st: Status) -> Style {
+    let style = Style::default();
+    match st {
+        Status::New | Status::Rereview | Status::Action => {
+            style.fg(Color::Yellow).add_modifier(Modifier::BOLD)
+        }
+        Status::CiFailed | Status::Conflict => style.fg(Color::Red).add_modifier(Modifier::BOLD),
+        Status::Ready | Status::Approved => style.fg(Color::Green),
+        Status::WaitingAuthor | Status::WaitingReview => style.fg(Color::Gray),
+        Status::Draft => style.fg(Color::DarkGray),
     }
 }
 
