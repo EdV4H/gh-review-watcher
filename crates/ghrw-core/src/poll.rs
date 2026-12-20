@@ -1,16 +1,18 @@
 //! Pure bookkeeping for one polling loop: given the PRs a poll returned, decide
 //! which hooks to run. Kept free of I/O (apart from the debug log) so it can be
-//! tested without `gh` or a terminal.
+//! tested without `gh` or a terminal. [`crate::store`] saves and restores the
+//! state between runs.
 
-use crate::config::Config;
+use crate::config::{ActionCommand, Config};
 use crate::github::PullRequest;
 use crate::log::log;
+use crate::status::Status;
 use std::collections::{HashMap, HashSet};
 
 /// Identifies a PR across polls: `(owner/repo, number)`.
 pub type PrKey = (String, u64);
 
-fn key_of(pr: &PullRequest) -> PrKey {
+pub fn key_of(pr: &PullRequest) -> PrKey {
     (pr.repo().to_string(), pr.number)
 }
 
@@ -19,6 +21,8 @@ fn key_of(pr: &PullRequest) -> PrKey {
 pub struct HookRun {
     pub pr: PullRequest,
     pub command: String,
+    /// The status before the change, for `on_status_change` (`{prev_status}`).
+    pub prev_status: Option<Status>,
 }
 
 /// Hooks a poll asks for, grouped by hook type, in the order they should run.
@@ -26,167 +30,182 @@ pub struct HookRun {
 pub struct HookPlan {
     pub on_new_pr: Vec<HookRun>,
     pub on_remove: Vec<HookRun>,
+    pub on_status_change: Vec<HookRun>,
     pub on_poll: Vec<HookRun>,
 }
 
 impl HookPlan {
     pub fn is_empty(&self) -> bool {
-        self.on_new_pr.is_empty() && self.on_remove.is_empty() && self.on_poll.is_empty()
+        self.on_new_pr.is_empty()
+            && self.on_remove.is_empty()
+            && self.on_status_change.is_empty()
+            && self.on_poll.is_empty()
     }
+}
+
+/// A status change seen by one poll.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct StatusChange {
+    pub pr: PullRequest,
+    pub from: Option<Status>,
+    pub to: Option<Status>,
 }
 
 /// State carried from one poll to the next.
-#[derive(Debug)]
+#[derive(Debug, Default, Clone, PartialEq)]
 pub struct WatchState {
-    known_prs: HashMap<PrKey, PullRequest>,
+    /// Every PR the last successful poll returned, in or out of hook scope.
+    pub prs: HashMap<PrKey, PullRequest>,
     /// `(repo, number, hook name)` of `on_poll` hooks that already ran, so each
     /// runs at most once per PR.
-    executed_poll: HashSet<(String, u64, String)>,
-    first_run: bool,
+    pub executed_poll: HashSet<(String, u64, String)>,
+    /// Set once a poll has been recorded. Until then the first poll only seeds
+    /// the state, so a fresh install does not fire hooks for every open PR.
+    pub seeded: bool,
+    /// Status changes found by the last [`observe`](Self::observe), for the
+    /// store's history and for frontends.
+    pub last_changes: Vec<StatusChange>,
 }
 
-impl Default for WatchState {
-    fn default() -> Self {
-        Self::new()
-    }
+fn run(pr: &PullRequest, act: &ActionCommand, prev_status: Option<Status>) -> Option<HookRun> {
+    act.matches(pr, prev_status).then(|| HookRun {
+        pr: pr.clone(),
+        command: act.command.clone(),
+        prev_status,
+    })
 }
 
 impl WatchState {
     pub fn new() -> Self {
-        Self {
-            known_prs: HashMap::new(),
-            executed_poll: HashSet::new(),
-            first_run: true,
-        }
+        Self::default()
+    }
+
+    fn was_in_scope(&self, key: &PrKey) -> bool {
+        self.prs.get(key).is_some_and(|p| p.in_hook_scope())
     }
 
     /// Record the result of a successful poll and return the hooks to run.
     ///
-    /// The first poll only seeds the known set and runs nothing, so PRs that
-    /// were already open when the app started do not fire `on_new_pr`.
+    /// `on_new_pr`, `on_remove` and `on_poll` only look at PRs in the hook
+    /// scope ([`PullRequest::in_hook_scope`]: review requests and assigned
+    /// PRs), so the viewer's own PRs and PRs already reviewed never fire them.
+    /// `on_status_change` looks at every PR.
     ///
-    /// Only PRs in the hook scope ([`PullRequest::in_hook_scope`]: review
-    /// requests and assigned PRs) count here, so the viewer's own PRs and PRs
-    /// already reviewed never fire these hooks.
+    /// An empty poll is treated as a transient API failure and changes
+    /// nothing: resetting the state would make every PR look new next time.
     pub fn observe(&mut self, all_prs: &[PullRequest], config: &Config) -> HookPlan {
         let mut plan = HookPlan::default();
-        let scoped: Vec<PullRequest> = all_prs
-            .iter()
-            .filter(|pr| pr.in_hook_scope())
-            .cloned()
-            .collect();
-        let prs: &[PullRequest] = &scoped;
+        self.last_changes.clear();
 
-        if self.first_run {
-            log(&format!(
-                "First run: {} PRs loaded into known set",
-                prs.len()
-            ));
-            self.known_prs = prs.iter().map(|pr| (key_of(pr), pr.clone())).collect();
-            self.first_run = false;
+        if all_prs.is_empty() {
+            log("Skipping state update: empty API response");
             return plan;
         }
 
-        let current_ids: HashSet<PrKey> = prs.iter().map(key_of).collect();
+        let current: HashMap<PrKey, PullRequest> =
+            all_prs.iter().map(|pr| (key_of(pr), pr.clone())).collect();
 
-        let new_prs: Vec<&PullRequest> = prs
+        if !self.seeded {
+            log(&format!(
+                "First run: {} PRs loaded into known set",
+                all_prs.len()
+            ));
+            self.prs = current;
+            self.seeded = true;
+            return plan;
+        }
+
+        // on_new_pr: requested PRs that were not in scope last time.
+        let new_prs: Vec<&PullRequest> = all_prs
             .iter()
-            .filter(|pr| !self.known_prs.contains_key(&key_of(pr)))
+            .filter(|pr| pr.in_hook_scope() && !self.was_in_scope(&key_of(pr)))
             .collect();
-
         log(&format!(
-            "Poll: {} PRs total, {} new",
-            prs.len(),
+            "Poll: {} PRs total, {} new in hook scope",
+            all_prs.len(),
             new_prs.len()
         ));
-
-        if !new_prs.is_empty() {
-            let review_new: Vec<&PullRequest> = new_prs
-                .into_iter()
-                .filter(|pr| pr.review_requested)
-                .collect();
-            if review_new.is_empty() {
-                log("Skipping hooks: no new PR has a review request");
-            } else {
-                log(&format!(
-                    "Running {} hooks for {} new PRs",
-                    config.on_new_pr.len(),
-                    review_new.len()
-                ));
-                for pr in review_new {
-                    for act in &config.on_new_pr {
-                        plan.on_new_pr.push(HookRun {
-                            pr: pr.clone(),
-                            command: act.command.clone(),
-                        });
-                    }
-                }
+        for pr in new_prs.iter().filter(|pr| pr.review_requested) {
+            for act in &config.on_new_pr {
+                plan.on_new_pr.extend(run(pr, act, None));
             }
         }
 
-        // Only update known_prs when the API returns results. An empty response
-        // likely means a transient API failure, and resetting known_prs would
-        // cause all PRs to be re-detected as "new" on the next successful poll.
-        // The check uses the whole list: when it has the viewer's own or
-        // reviewed PRs, the API answered and an empty scope is real.
-        if !all_prs.is_empty() {
-            if !config.on_remove.is_empty() {
-                let removed: Vec<&PullRequest> = self
-                    .known_prs
-                    .iter()
-                    .filter(|(key, _)| !current_ids.contains(*key))
-                    .map(|(_, pr)| pr)
-                    .collect();
-                if !removed.is_empty() {
-                    log(&format!(
-                        "Running {} on_remove hooks for {} removed PRs",
-                        config.on_remove.len(),
-                        removed.len()
-                    ));
-                    for pr in removed {
-                        for act in &config.on_remove {
-                            plan.on_remove.push(HookRun {
-                                pr: pr.clone(),
-                                command: act.command.clone(),
-                            });
-                        }
-                    }
-                }
+        // on_remove: PRs that were in scope and no longer are.
+        let mut removed: Vec<&PullRequest> = self
+            .prs
+            .iter()
+            .filter(|(key, prev)| {
+                prev.in_hook_scope() && !current.get(*key).is_some_and(|p| p.in_hook_scope())
+            })
+            .map(|(_, prev)| prev)
+            .collect();
+        removed.sort_by_key(|pr| key_of(pr));
+        for pr in removed {
+            for act in &config.on_remove {
+                plan.on_remove.extend(run(pr, act, pr.status));
             }
-            self.known_prs = prs.iter().map(|pr| (key_of(pr), pr.clone())).collect();
-        } else {
-            log("Skipping known_prs update: empty API response");
+        }
+
+        // on_status_change: PRs seen last time whose status differs now.
+        for pr in all_prs {
+            let Some(prev) = self.prs.get(&key_of(pr)) else {
+                continue;
+            };
+            if prev.status == pr.status {
+                continue;
+            }
+            log(&format!(
+                "Status change {}#{}: {:?} -> {:?}",
+                pr.repo(),
+                pr.number,
+                prev.status,
+                pr.status
+            ));
+            self.last_changes.push(StatusChange {
+                pr: pr.clone(),
+                from: prev.status,
+                to: pr.status,
+            });
+            for act in &config.on_status_change {
+                plan.on_status_change.extend(run(pr, act, prev.status));
+            }
         }
 
         // on_poll: every requested PR, once per PR per hook.
-        if !config.on_poll.is_empty() {
-            let review_prs: Vec<&PullRequest> =
-                prs.iter().filter(|pr| pr.review_requested).collect();
-            for pr in &review_prs {
-                for act in &config.on_poll {
-                    let key = (pr.repo().to_string(), pr.number, act.name.clone());
-                    if self.executed_poll.insert(key) {
-                        plan.on_poll.push(HookRun {
-                            pr: (*pr).clone(),
-                            command: act.command.clone(),
-                        });
-                    }
+        let requested: Vec<&PullRequest> =
+            all_prs.iter().filter(|pr| pr.review_requested).collect();
+        for pr in &requested {
+            for act in &config.on_poll {
+                let key = (pr.repo().to_string(), pr.number, act.name.clone());
+                if self.executed_poll.contains(&key) {
+                    continue;
+                }
+                if let Some(r) = run(pr, act, None) {
+                    self.executed_poll.insert(key);
+                    plan.on_poll.push(r);
                 }
             }
-            // Forget PRs that are no longer listed.
-            self.executed_poll.retain(|(repo, num, _)| {
-                review_prs
-                    .iter()
-                    .any(|pr| pr.repo() == repo && pr.number == *num)
-            });
-            if !plan.on_poll.is_empty() {
-                log(&format!(
-                    "Running on_poll hooks for {} PR-hook pairs",
-                    plan.on_poll.len()
-                ));
-            }
+        }
+        // Forget PRs that are no longer requested, so a hook runs again if
+        // the PR comes back.
+        self.executed_poll.retain(|(repo, num, _)| {
+            requested
+                .iter()
+                .any(|pr| pr.repo() == repo && pr.number == *num)
+        });
+
+        if !plan.is_empty() {
+            log(&format!(
+                "Hooks: {} on_new_pr, {} on_remove, {} on_status_change, {} on_poll",
+                plan.on_new_pr.len(),
+                plan.on_remove.len(),
+                plan.on_status_change.len(),
+                plan.on_poll.len()
+            ));
         }
 
+        self.prs = current;
         plan
     }
 }
@@ -194,7 +213,7 @@ impl WatchState {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::config::ActionCommand;
+    use crate::config::When;
     use crate::github::{AuthorInfo, PrKind, RepoInfo};
 
     /// `Review` stands for a requested PR, `Assignee` for an assigned one and
@@ -222,6 +241,7 @@ mod tests {
         ActionCommand {
             name: name.to_string(),
             command: format!("echo {name} {{number}}"),
+            when: None,
         }
     }
 
@@ -348,6 +368,131 @@ mod tests {
         let mut done = pr("o/r", 1, PrKind::Review);
         done.review_requested = false;
         let plan = st.observe(&[done, pr("o/r", 2, PrKind::Mine), reviewed], &cfg);
+        assert_eq!(numbers(&plan.on_remove), vec![1]);
+    }
+
+    fn with_status(mut p: PullRequest, st: Status) -> PullRequest {
+        p.status = Some(st);
+        p
+    }
+
+    #[test]
+    fn status_change_fires_for_any_kind_with_prev_status() {
+        let cfg = Config {
+            on_status_change: vec![hook("chg")],
+            ..Config::default()
+        };
+        let mut st = WatchState::new();
+        let mine = pr("o/r", 2, PrKind::Mine);
+        st.observe(
+            &[
+                with_status(pr("o/r", 1, PrKind::Review), Status::New),
+                with_status(mine.clone(), Status::WaitingReview),
+            ],
+            &cfg,
+        );
+        let plan = st.observe(
+            &[
+                with_status(pr("o/r", 1, PrKind::Review), Status::New),
+                with_status(mine, Status::CiFailed),
+            ],
+            &cfg,
+        );
+        assert_eq!(numbers(&plan.on_status_change), vec![2]);
+        assert_eq!(
+            plan.on_status_change[0].prev_status,
+            Some(Status::WaitingReview)
+        );
+        assert_eq!(st.last_changes.len(), 1);
+        assert_eq!(st.last_changes[0].to, Some(Status::CiFailed));
+    }
+
+    #[test]
+    fn new_pr_has_no_status_change() {
+        let cfg = Config {
+            on_status_change: vec![hook("chg")],
+            ..Config::default()
+        };
+        let mut st = WatchState::new();
+        st.observe(&[pr("o/r", 1, PrKind::Review)], &cfg);
+        let plan = st.observe(
+            &[
+                pr("o/r", 1, PrKind::Review),
+                with_status(pr("o/r", 2, PrKind::Review), Status::New),
+            ],
+            &cfg,
+        );
+        assert!(plan.on_status_change.is_empty());
+    }
+
+    #[test]
+    fn when_filter_applies_to_hooks() {
+        let mut only_mine_ci = hook("ci");
+        only_mine_ci.when = Some(When {
+            kind: vec!["mine".into()],
+            status: vec!["ci_failed".into()],
+            ..When::default()
+        });
+        let cfg = Config {
+            on_status_change: vec![only_mine_ci],
+            ..Config::default()
+        };
+        let mut st = WatchState::new();
+        let a = pr("o/r", 1, PrKind::Mine);
+        let b = pr("o/r", 2, PrKind::Mine);
+        st.observe(
+            &[
+                with_status(a.clone(), Status::WaitingReview),
+                with_status(b.clone(), Status::WaitingReview),
+            ],
+            &cfg,
+        );
+        let plan = st.observe(
+            &[
+                with_status(a, Status::CiFailed),
+                with_status(b, Status::Ready),
+            ],
+            &cfg,
+        );
+        assert_eq!(numbers(&plan.on_status_change), vec![1]);
+        assert_eq!(st.last_changes.len(), 2, "history keeps every change");
+    }
+
+    #[test]
+    fn on_poll_skipped_by_when_runs_once_it_matches() {
+        let mut yolo = hook("yolo");
+        yolo.when = Some(When {
+            status: vec!["rereview".into()],
+            ..When::default()
+        });
+        let cfg = Config {
+            on_poll: vec![yolo],
+            ..Config::default()
+        };
+        let mut st = WatchState::new();
+        let p = pr("o/r", 1, PrKind::Review);
+        st.observe(&[with_status(p.clone(), Status::New)], &cfg);
+        assert!(st
+            .observe(&[with_status(p.clone(), Status::New)], &cfg)
+            .on_poll
+            .is_empty());
+        let plan = st.observe(&[with_status(p.clone(), Status::Rereview)], &cfg);
+        assert_eq!(numbers(&plan.on_poll), vec![1]);
+        assert!(st
+            .observe(&[with_status(p, Status::Rereview)], &cfg)
+            .on_poll
+            .is_empty());
+    }
+
+    #[test]
+    fn restored_state_catches_prs_that_arrived_while_stopped() {
+        let cfg = config(&["new"], &["rm"], &[]);
+        let mut st = WatchState::new();
+        st.observe(&[pr("o/r", 1, PrKind::Review)], &cfg);
+        // Simulate a restart: a fresh process with the saved state.
+        let mut restarted = st.clone();
+        let plan = restarted.observe(&[pr("o/r", 2, PrKind::Review)], &cfg);
+        assert_eq!(numbers(&plan.on_new_pr), vec![2]);
         assert_eq!(numbers(&plan.on_remove), vec![1]);
     }
 }

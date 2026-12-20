@@ -1,4 +1,6 @@
+use crate::github::PullRequest;
 use crate::log::log;
+use crate::status::Status;
 use serde::Deserialize;
 use std::fs;
 use std::path::PathBuf;
@@ -21,6 +23,11 @@ pub struct Config {
     #[serde(default)]
     pub on_remove: Vec<ActionCommand>,
 
+    /// Runs when a PR's status changes between two polls (any kind of PR,
+    /// including the viewer's own). `{prev_status}` holds the old status.
+    #[serde(default)]
+    pub on_status_change: Vec<ActionCommand>,
+
     #[serde(default)]
     pub on_select: Option<SelectCommand>,
 
@@ -35,6 +42,70 @@ pub struct Config {
 pub struct ActionCommand {
     pub name: String,
     pub command: String,
+    /// Optional filter; the hook only runs for PRs it matches.
+    #[serde(default)]
+    pub when: Option<When>,
+}
+
+impl ActionCommand {
+    pub fn matches(&self, pr: &PullRequest, prev_status: Option<Status>) -> bool {
+        self.when
+            .as_ref()
+            .is_none_or(|w| w.matches(pr, prev_status))
+    }
+}
+
+/// Hook filter. Every list that is set must contain the PR's value; an empty
+/// or missing list matches anything.
+///
+/// ```toml
+/// [[on_status_change]]
+/// name = "notify-ci"
+/// command = "..."
+/// when = { kind = ["mine"], status = ["ci_failed", "conflict"] }
+/// ```
+#[derive(Debug, Deserialize, Clone, Default, PartialEq)]
+#[serde(deny_unknown_fields)]
+pub struct When {
+    /// `review`, `mine` or `assigned`.
+    #[serde(default)]
+    pub kind: Vec<String>,
+    /// Status ids, see [`Status::id`].
+    #[serde(default)]
+    pub status: Vec<String>,
+    /// Status ids before the change (only meaningful for `on_status_change`).
+    #[serde(default)]
+    pub prev_status: Vec<String>,
+}
+
+impl When {
+    pub fn matches(&self, pr: &PullRequest, prev_status: Option<Status>) -> bool {
+        fn ok(list: &[String], value: Option<&str>) -> bool {
+            list.is_empty() || value.is_some_and(|v| list.iter().any(|x| x == v))
+        }
+        ok(&self.kind, Some(pr.kind.id()))
+            && ok(&self.status, pr.status.map(|s| s.id()))
+            && ok(&self.prev_status, prev_status.map(|s| s.id()))
+    }
+
+    /// Values that are not known kinds or status ids, for a config warning.
+    pub fn unknown_values(&self) -> Vec<String> {
+        let kinds = ["review", "mine", "assigned"];
+        let mut bad: Vec<String> = self
+            .kind
+            .iter()
+            .filter(|k| !kinds.contains(&k.as_str()))
+            .cloned()
+            .collect();
+        bad.extend(
+            self.status
+                .iter()
+                .chain(&self.prev_status)
+                .filter(|s| Status::from_id(s).is_none())
+                .cloned(),
+        );
+        bad
+    }
 }
 
 #[derive(Debug, Deserialize, Clone)]
@@ -53,9 +124,41 @@ impl Default for Config {
             on_new_pr: Vec::new(),
             on_poll: Vec::new(),
             on_remove: Vec::new(),
+            on_status_change: Vec::new(),
             on_select: None,
             actions: Vec::new(),
         }
+    }
+}
+
+impl Config {
+    /// Problems that do not stop the config from loading, such as a `when`
+    /// filter naming a status that does not exist (it would never match).
+    pub fn warnings(&self) -> Vec<String> {
+        let hooks = [
+            ("on_new_pr", &self.on_new_pr),
+            ("on_poll", &self.on_poll),
+            ("on_remove", &self.on_remove),
+            ("on_status_change", &self.on_status_change),
+        ];
+        let mut out = Vec::new();
+        for (group, list) in hooks {
+            for hook in list {
+                let bad = hook
+                    .when
+                    .as_ref()
+                    .map(When::unknown_values)
+                    .unwrap_or_default();
+                if !bad.is_empty() {
+                    out.push(format!(
+                        "{group} '{}': unknown value(s) in `when`: {}",
+                        hook.name,
+                        bad.join(", ")
+                    ));
+                }
+            }
+        }
+        out
     }
 }
 
@@ -84,12 +187,17 @@ pub fn load_config() -> Config {
         let content = fs::read_to_string(&path).unwrap_or_default();
         match toml::from_str::<Config>(&content) {
             Ok(config) => {
+                for warning in config.warnings() {
+                    log(&format!("Config warning: {warning}"));
+                    eprintln!("Warning: {warning}");
+                }
                 log(&format!(
-                    "Config loaded: interval={}, on_new_pr={} hooks, on_poll={} hooks, on_remove={} hooks, on_select={}, actions={}",
+                    "Config loaded: interval={}, on_new_pr={} hooks, on_poll={} hooks, on_remove={} hooks, on_status_change={} hooks, on_select={}, actions={}",
                     config.interval,
                     config.on_new_pr.len(),
                     config.on_poll.len(),
                     config.on_remove.len(),
+                    config.on_status_change.len(),
                     config.on_select.is_some(),
                     config.actions.len()
                 ));
@@ -133,5 +241,65 @@ mod tests {
         let cfg: Config = toml::from_str("").unwrap();
         assert_eq!(cfg.interval, 120);
         assert!(cfg.on_new_pr.is_empty() && cfg.actions.is_empty() && cfg.on_select.is_none());
+    }
+
+    #[test]
+    fn when_filters_by_kind_status_and_prev_status() {
+        let cfg: Config = toml::from_str(
+            r#"
+            [[on_status_change]]
+            name = "ci"
+            command = "echo"
+            when = { kind = ["mine"], status = ["ci_failed"], prev_status = ["waiting_review"] }
+            "#,
+        )
+        .unwrap();
+        let hook = &cfg.on_status_change[0];
+        let mut pr = PullRequest {
+            kind: crate::github::PrKind::Mine,
+            status: Some(Status::CiFailed),
+            ..PullRequest::default()
+        };
+        assert!(hook.matches(&pr, Some(Status::WaitingReview)));
+        assert!(!hook.matches(&pr, Some(Status::Ready)));
+        assert!(!hook.matches(&pr, None));
+        pr.kind = crate::github::PrKind::Review;
+        assert!(!hook.matches(&pr, Some(Status::WaitingReview)));
+        assert!(cfg.warnings().is_empty());
+    }
+
+    #[test]
+    fn hook_without_when_matches_everything() {
+        let cfg: Config = toml::from_str("[[on_new_pr]]\nname = \"a\"\ncommand = \"b\"").unwrap();
+        assert!(cfg.on_new_pr[0].matches(&PullRequest::default(), None));
+    }
+
+    #[test]
+    fn unknown_when_values_are_warned() {
+        let cfg: Config = toml::from_str(
+            r#"
+            [[on_status_change]]
+            name = "typo"
+            command = "echo"
+            when = { kind = ["mien"], status = ["ci_fail"] }
+            "#,
+        )
+        .unwrap();
+        let w = cfg.warnings();
+        assert_eq!(w.len(), 1);
+        assert!(
+            w[0].contains("mien") && w[0].contains("ci_fail"),
+            "{}",
+            w[0]
+        );
+    }
+
+    #[test]
+    fn unknown_when_keys_are_rejected() {
+        let err = toml::from_str::<Config>(
+            "[[on_poll]]\nname = \"a\"\ncommand = \"b\"\nwhen = { state = [\"new\"] }",
+        )
+        .unwrap_err();
+        assert!(err.to_string().contains("state"), "{err}");
     }
 }

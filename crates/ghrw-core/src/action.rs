@@ -1,5 +1,7 @@
 use crate::github::PullRequest;
 use crate::log::log;
+use crate::poll::HookRun;
+use crate::status::Status;
 use std::process::{Command, Stdio};
 
 fn shell_escape(s: &str) -> String {
@@ -7,7 +9,13 @@ fn shell_escape(s: &str) -> String {
 }
 
 pub fn expand_template(template: &str, pr: &PullRequest) -> String {
+    expand_with_prev(template, pr, None)
+}
+
+/// Like [`expand_template`], also filling `{prev_status}` (empty when `None`).
+pub fn expand_with_prev(template: &str, pr: &PullRequest, prev_status: Option<Status>) -> String {
     template
+        .replace("{prev_status}", prev_status.map(|s| s.id()).unwrap_or(""))
         .replace("{repo}", pr.repo())
         .replace("{number}", &pr.number.to_string())
         .replace("{title}", &shell_escape(&pr.title))
@@ -20,7 +28,15 @@ pub fn expand_template(template: &str, pr: &PullRequest) -> String {
 }
 
 pub fn run_command(command: &str, pr: &PullRequest) {
-    let expanded = expand_template(command, pr);
+    spawn(expand_template(command, pr));
+}
+
+/// Run a hook the poll planned, with `{prev_status}` filled in.
+pub fn run_hook(run: &HookRun) {
+    spawn(expand_with_prev(&run.command, &run.pr, run.prev_status));
+}
+
+fn spawn(expanded: String) {
     log(&format!("Running: {expanded}"));
     match Command::new("sh")
         .arg("-c")
@@ -115,5 +131,16 @@ mod tests {
         );
         pr.status = None;
         assert_eq!(expand_template("[{status}]", &pr), "[]");
+    }
+
+    #[test]
+    fn expands_prev_status() {
+        let mut pr = sample_pr("t", &[]);
+        pr.status = Some(Status::CiFailed);
+        assert_eq!(
+            expand_with_prev("{prev_status}->{status}", &pr, Some(Status::WaitingReview)),
+            "waiting_review->ci_failed"
+        );
+        assert_eq!(expand_template("[{prev_status}]", &pr), "[]");
     }
 }

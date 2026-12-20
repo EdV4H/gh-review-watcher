@@ -12,4 +12,5 @@ pub mod github;
 pub mod log;
 pub mod poll;
 pub mod status;
+pub mod store;
 pub mod watcher;
