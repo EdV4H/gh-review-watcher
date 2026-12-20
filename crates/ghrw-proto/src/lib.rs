@@ -221,4 +221,151 @@ mod tests {
         );
         assert!(decode::<ClientMsg>("{\"type\":\"nope\"}").is_err());
     }
+
+    /// Sample messages written to `fixtures/`, which the Swift client decodes
+    /// in its own tests. Keeps both sides reading the same JSON.
+    fn sample_server_messages() -> Vec<ServerMsg> {
+        let full = Pr {
+            repo: "acme/api".into(),
+            number: 42,
+            title: "Fix the \"login\" flow\nand more".into(),
+            author: "alice".into(),
+            url: "https://github.com/acme/api/pull/42".into(),
+            updated_at: "2026-12-20T09:00:00Z".into(),
+            labels: vec!["bug".into(), "yolo".into()],
+            kind: "review".into(),
+            status: Some("decide".into()),
+            status_label: Some("判断待ち".into()),
+            needs_me: true,
+            review_requested: true,
+            assigned: false,
+            head_sha: "abc123".into(),
+            policy: Some("comment_only".into()),
+            policy_label: Some("コメントのみ".into()),
+            rule: Some(RuleRef {
+                id: "author-alice".into(),
+                guard: false,
+                expired: true,
+            }),
+            verdict: Some(Verdict {
+                state: "done".into(),
+                reviewed_sha: "abc123".into(),
+                must: 1,
+                want: 2,
+                nit: 0,
+                recommend: Some("request_changes".into()),
+                report: Some("/tmp/r.md".into()),
+            }),
+        };
+        let assigned = Pr {
+            repo: "acme/web".into(),
+            number: 7,
+            title: "日本語のタイトル".into(),
+            author: "bob".into(),
+            url: "https://github.com/acme/web/pull/7".into(),
+            updated_at: "2026-12-19T01:02:03Z".into(),
+            kind: "assigned".into(),
+            assigned: true,
+            head_sha: "def456".into(),
+            ..Pr::default()
+        };
+        let action = AutoAction {
+            at: "2026-12-20T09:10:11.123456789+00:00".into(),
+            repo: "acme/api".into(),
+            number: 42,
+            action: "approve".into(),
+            policy: "approve_always".into(),
+            rule: "repo-acme-api".into(),
+            sha: "abc123".into(),
+            note: "".into(),
+        };
+        vec![
+            ServerMsg::Hello {
+                version: PROTOCOL_VERSION,
+                pid: 4242,
+            },
+            ServerMsg::Snapshot {
+                prs: vec![full.clone(), assigned.clone()],
+                warnings: vec!["rule 'old' is past its review_by".into()],
+                auto_actions: vec![action.clone()],
+                polled_at: "2026-12-20T09:10:11.123456789+00:00".into(),
+                actions: vec!["Open in browser".into()],
+            },
+            ServerMsg::Event {
+                event: Box::new(Event::NewPr { pr: full.clone() }),
+            },
+            ServerMsg::Event {
+                event: Box::new(Event::Removed { pr: assigned }),
+            },
+            ServerMsg::Event {
+                event: Box::new(Event::StatusChanged {
+                    pr: full,
+                    from: None,
+                    to: Some("decide".into()),
+                }),
+            },
+            ServerMsg::Event {
+                event: Box::new(Event::AutoAction { action }),
+            },
+            ServerMsg::PollError {
+                message: "gh: HTTP 502".into(),
+            },
+            ServerMsg::Ack {
+                ok: false,
+                message: "no action named 'nope'".into(),
+            },
+        ]
+    }
+
+    fn sample_client_messages() -> Vec<ClientMsg> {
+        vec![
+            ClientMsg::Refresh,
+            ClientMsg::RunAction {
+                repo: "acme/api".into(),
+                number: 42,
+                action: "Open in browser".into(),
+            },
+            ClientMsg::AddRule {
+                target: RuleTarget::Author("alice".into()),
+                policy: "comment_only".into(),
+                review_by: Some("2027-01-19".into()),
+            },
+            ClientMsg::AddRule {
+                target: RuleTarget::Label("yolo".into()),
+                policy: "ask".into(),
+                review_by: None,
+            },
+        ]
+    }
+
+    /// Compare `fixtures/<name>` with `lines`, or rewrite it when
+    /// `UPDATE_FIXTURES=1`.
+    fn check_fixture(name: &str, lines: String) {
+        let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("fixtures")
+            .join(name);
+        if std::env::var_os("UPDATE_FIXTURES").is_some() {
+            std::fs::write(&path, &lines).unwrap();
+            return;
+        }
+        let on_disk = std::fs::read_to_string(&path).unwrap_or_default();
+        assert_eq!(
+            on_disk,
+            lines,
+            "{} is out of date; run `UPDATE_FIXTURES=1 cargo test -p ghrw-proto` and commit it",
+            path.display()
+        );
+    }
+
+    #[test]
+    fn fixtures_match_the_types() {
+        let server: Vec<ServerMsg> = sample_server_messages();
+        let text: String = server.iter().map(encode).collect();
+        for line in text.lines() {
+            decode::<ServerMsg>(line).unwrap();
+        }
+        check_fixture("server.jsonl", text);
+        let client: String = sample_client_messages().iter().map(encode).collect();
+        check_fixture("client.jsonl", client);
+    }
 }

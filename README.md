@@ -226,6 +226,22 @@ launchctl bootout gui/$(id -u)/io.github.edv4h.gh-review-watcher
 
 plist には今の `PATH` を書き込むので、`gh` や `claude` が見える端末で実行してください。launchd から起動したときの標準出力・標準エラーは `~/.local/state/gh-review-watcher/daemon.out.log` と `daemon.err.log` に、動作のログはこれまでどおり `/tmp/gh-review-watcher.log` に出ます。
 
+### メニューバーアプリ（macOS）
+
+`gui/macos` に、daemon につなぐ SwiftUI のメニューバーアプリがあります（macOS 13 以降）。daemon が動いていることが前提です。
+
+- メニューバーに「今やること」の件数が出ます。開くと TUI と同じ 4 タブ（今やること / レビュー依頼 / 自分の PR / 自動）で、自分の番の PR が上に来ます。
+- 行をクリックするとブラウザで PR を開きます。右クリックで `[[actions]]` の実行と、ルールの追加（この作者 / このリポジトリ / このラベル → 方針。見直し日は 30 日後）ができます。
+- 新しいレビュー依頼、自分の番になった状態変化、自動で進めたものを macOS の通知で知らせます。通知をクリックすると PR を開きます。
+- daemon が止まっていれば「daemon が動いていません」と出し、3 秒ごとにつなぎ直します。
+
+```bash
+gui/macos/scripts/bundle.sh          # gui/macos/build/GhReviewWatcherBar.app を作る（Xcode か Command Line Tools が必要）
+open gui/macos/build/GhReviewWatcherBar.app
+```
+
+通知と「ログイン時に起動」は .app から起動したときだけ使えます（`swift run --package-path gui/macos` でも動きますが、この 2 つは無効です）。署名はこの Mac 用のアドホック署名なので、ほかの Mac に配るものではありません。
+
 ### テンプレート変数
 
 | 変数 | 内容 |
@@ -283,10 +299,14 @@ Cargo workspace です。UI に依存しない処理は `ghrw-core` に置き、
 | `crates/ghrw-proto` | daemon とクライアントの間でやり取りする JSON の型 |
 | `crates/ghrw-daemon` | 常駐プロセス（Unix ソケットで状態とイベントを配信し、クライアントの依頼を実行） |
 | `crates/ghrw-tui` | TUI（バイナリ名 `gh-review-watcher`。`daemon` サブコマンドもここから起動） |
+| `gui/macos` | メニューバーアプリ（SwiftUI、Swift Package）。`GhrwKit` に通信の型・ソケット・並び順、`GhReviewWatcherBar` に画面 |
 
 ```bash
-cargo test   # 全 crate の単体テスト
+cargo test                              # 全 crate の単体テスト
+swift test --package-path gui/macos     # メニューバーアプリ（macOS のみ）
 ```
+
+通信の型は Rust（`crates/ghrw-proto`）と Swift（`gui/macos/Sources/GhrwKit/Protocol.swift`）の両方にあります。Rust のテストが `crates/ghrw-proto/fixtures/*.jsonl` を書き、Swift のテストがそれを読むので、片方だけ変えるとどちらかのテストが落ちます。型を変えたら `UPDATE_FIXTURES=1 cargo test -p ghrw-proto` で書き直してください。
 
 ## 前提条件
 
