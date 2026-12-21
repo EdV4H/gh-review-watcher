@@ -20,6 +20,9 @@
 # まとめ（判定ファイルとコメント本文 <key>.md）は reviews/ に置く。本文の書式は
 # 同じディレクトリの review-body.jq。
 #
+# 環境変数: AUTO_REVIEW_MODEL=sonnet などでモデルを選ぶ（速さと深さの調整）。
+#           AUTO_REVIEW_PROMPT でレビュー観点のファイルを差し替える。
+#
 # 依存: gh（認証済み）、jq、claude（Claude Code）、gh-review-watcher（PATH 上）
 set -euo pipefail
 
@@ -29,6 +32,8 @@ POLICY="$3"
 RULE="${4:-}"
 
 CLAUDE="${CLAUDE:-claude}"
+# レビューに使うモデル（claude --model に渡す。例: sonnet / opus / haiku）。空なら Claude Code の既定
+MODEL="${AUTO_REVIEW_MODEL:-}"
 STATE_DIR="${XDG_STATE_HOME:-$HOME/.local/state}/gh-review-watcher"
 REVIEWS_DIR="$STATE_DIR/reviews"
 KEY="${REPO//\//-}-${NUMBER}"
@@ -123,10 +128,13 @@ SCHEMA='{
   "required": ["summary", "findings"]
 }'
 
-log "Claude でレビュー開始（${SHA:0:7}, policy=$POLICY, rule=$RULE）"
+log "Claude でレビュー開始（${SHA:0:7}, policy=$POLICY, rule=$RULE, model=${MODEL:-既定}, 差分 $(wc -l <"$WORK/pr/pr.diff" | tr -d ' ') 行）"
+T0=$SECONDS
+MODEL_ARGS=()
+[ -n "$MODEL" ] && MODEL_ARGS=(--model "$MODEL")
 (
   cd "$WORK/pr"
-  "$CLAUDE" -p \
+  "$CLAUDE" -p ${MODEL_ARGS[@]+"${MODEL_ARGS[@]}"} \
     --tools "Read,Grep,Glob" \
     --permission-mode dontAsk \
     --output-format json \
@@ -164,7 +172,7 @@ jq --arg sha "$SHA" --arg rec "$RECOMMEND" \
     want: [.findings[] | select(.severity == "want")], nit: [.findings[] | select(.severity == "nit")],
     recommend: $rec, summary: .summary, report: $body}' \
   "$WORK/result.json" >"$WORK/verdict.json"
-log "判定: must=$MUST want=$WANT nit=$NIT → $RECOMMEND"
+log "判定: must=$MUST want=$WANT nit=$NIT → $RECOMMEND（Claude $((SECONDS - T0)) 秒）"
 
 # --- まとめコメントの本文 ----------------------------------------------------
 jq -r --arg repo "$REPO" --arg sha "$SHA" -f "$SCRIPT_DIR/review-body.jq" "$WORK/result.json" >"$BODY"
