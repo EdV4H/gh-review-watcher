@@ -132,6 +132,8 @@ log "Claude でレビュー開始（${SHA:0:7}, policy=$POLICY, rule=$RULE, mode
 T0=$SECONDS
 MODEL_ARGS=()
 [ -n "$MODEL" ] && MODEL_ARGS=(--model "$MODEL")
+# 失敗しても止めずに結果を見る（--output-format json ではエラーも stdout の JSON に出る）
+RC=0
 (
   cd "$WORK/pr"
   "$CLAUDE" -p ${MODEL_ARGS[@]+"${MODEL_ARGS[@]}"} \
@@ -140,10 +142,10 @@ MODEL_ARGS=()
     --output-format json \
     --json-schema "$SCHEMA" \
     "$(cat "$PROMPT_FILE")" </dev/null
-) >"$WORK/claude.json"
+) >"$WORK/claude.json" || RC=$?
 
-if ! jq -e '(.is_error | not) and .structured_output != null' "$WORK/claude.json" >/dev/null; then
-  log "Claude の結果を読めなかった: $(head -c 500 "$WORK/claude.json")"
+if [ "$RC" != 0 ] || ! jq -e '(.is_error | not) and .structured_output != null' "$WORK/claude.json" >/dev/null 2>&1; then
+  log "Claude が失敗しました（exit $RC、$((SECONDS - T0)) 秒）: $(jq -r '.result // .error // empty' "$WORK/claude.json" 2>/dev/null | head -c 500 || true) $(head -c 500 "$WORK/claude.json")"
   rm -f "$VERDICT"
   record skip "Claude の結果を読めなかった"
   exit 1
