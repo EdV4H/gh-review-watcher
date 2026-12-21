@@ -55,7 +55,9 @@ struct BoardView: View {
     @ViewBuilder private var content: some View {
         switch model.link {
         case .down(let why):
-            Placeholder(text: why, detail: "`gh-review-watcher daemon` を起動してください。3 秒ごとにつなぎ直します。")
+            Placeholder(text: why, detail: DaemonAgent.isBundled
+                ? "下の「daemon を動かす」をオンにするか、`gh-review-watcher daemon` を起動してください。3 秒ごとにつなぎ直します。"
+                : "`gh-review-watcher daemon` を起動してください。3 秒ごとにつなぎ直します。")
         case .incompatible(let v):
             Placeholder(text: "daemon のプロトコル版が違います（daemon: \(v)、アプリ: \(protocolVersion)）",
                         detail: "daemon とアプリを同じ版にそろえてください。")
@@ -316,6 +318,7 @@ struct Footer: View {
                 if let hint = model.hotkeyHint {
                     Text(hint).foregroundStyle(.secondary)
                 }
+                DaemonAgentToggle()
                 LoginItemToggle()
                 Button("取り直す") { model.refresh() }
                     .disabled(model.link == .connecting)

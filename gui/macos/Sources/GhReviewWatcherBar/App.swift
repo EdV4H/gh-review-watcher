@@ -31,6 +31,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         // No Dock icon, also when started with `swift run` (the bundle sets
         // LSUIElement).
         NSApp.setActivationPolicy(.accessory)
+        DaemonAgent.setUpOnFirstLaunch(socketPath: model.socketPath)
 
         let item = NSStatusBar.system.statusItem(withLength: NSStatusItem.variableLength)
         item.button?.target = self

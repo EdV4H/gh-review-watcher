@@ -99,3 +99,12 @@ jobs:
         run: swift test --package-path gui/macos
       - name: Bundle
         run: gui/macos/scripts/bundle.sh
+      - name: Check the bundle
+        run: |
+          app=gui/macos/build/GhReviewWatcherBar.app
+          plutil -lint "$app/Contents/Info.plist" "$app/Contents/Library/LaunchAgents/"*.plist
+          test -x "$app/Contents/MacOS/gh-review-watcher"
+          "$app/Contents/MacOS/gh-review-watcher" --help >/dev/null
+          for s in auto-review submit-review auto-merge; do test -x "$app/Contents/Resources/scripts/$s"; done
+          test -f "$app/Contents/Resources/scripts/review-body.jq"
+          codesign --verify --deep --strict "$app"
