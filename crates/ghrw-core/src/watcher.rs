@@ -49,6 +49,22 @@ pub fn poll_once(
     Ok((prs, partial_errors))
 }
 
+/// Seconds between the two polls after an action: GitHub's search can lag
+/// a few seconds behind a review that was just submitted.
+pub const REFRESH_AGAIN_AFTER_ACTION_SECS: u64 = 10;
+
+/// For [`action::run_command_then`]: poll as soon as a manual action has
+/// finished, and once more a little later.
+pub fn refresh_after_action(refresh: mpsc::UnboundedSender<()>) -> impl FnOnce() + Send + 'static {
+    move || {
+        let _ = refresh.send(());
+        std::thread::sleep(std::time::Duration::from_secs(
+            REFRESH_AGAIN_AFTER_ACTION_SECS,
+        ));
+        let _ = refresh.send(());
+    }
+}
+
 /// Run a group of hooks on a background thread, in order, without blocking polling.
 fn run_hooks(runs: Vec<HookRun>) {
     if runs.is_empty() {

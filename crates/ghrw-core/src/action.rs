@@ -36,12 +36,24 @@ pub fn run_command(command: &str, pr: &PullRequest) {
     spawn(expand_template(command, pr));
 }
 
+/// Like [`run_command`], then call `done` on a background thread once the
+/// command has exited, whether it succeeded or not.
+pub fn run_command_then(command: &str, pr: &PullRequest, done: impl FnOnce() + Send + 'static) {
+    spawn_then(expand_template(command, pr), Some(Box::new(done)));
+}
+
 /// Run a hook the poll planned, with `{prev_status}` filled in.
 pub fn run_hook(run: &HookRun) {
     spawn(expand_with_prev(&run.command, &run.pr, run.prev_status));
 }
 
 fn spawn(expanded: String) {
+    spawn_then(expanded, None);
+}
+
+type Done = Box<dyn FnOnce() + Send>;
+
+fn spawn_then(expanded: String, done: Option<Done>) {
     log(&format!("Running: {expanded}"));
     match Command::new("sh")
         .arg("-c")
@@ -53,20 +65,25 @@ fn spawn(expanded: String) {
     {
         Ok(child) => {
             // Wait for the child in a separate thread to capture stderr
-            std::thread::spawn(move || match child.wait_with_output() {
-                Ok(output) => {
-                    if !output.status.success() {
-                        let stderr = String::from_utf8_lossy(&output.stderr);
-                        log(&format!(
-                            "Command failed (exit {}): {}",
-                            output.status, stderr
-                        ));
-                    } else {
-                        log("Command succeeded");
+            std::thread::spawn(move || {
+                match child.wait_with_output() {
+                    Ok(output) => {
+                        if !output.status.success() {
+                            let stderr = String::from_utf8_lossy(&output.stderr);
+                            log(&format!(
+                                "Command failed (exit {}): {}",
+                                output.status, stderr
+                            ));
+                        } else {
+                            log("Command succeeded");
+                        }
+                    }
+                    Err(e) => {
+                        log(&format!("Failed to wait for command: {e}"));
                     }
                 }
-                Err(e) => {
-                    log(&format!("Failed to wait for command: {e}"));
+                if let Some(done) = done {
+                    done();
                 }
             });
         }
@@ -81,6 +98,21 @@ fn spawn(expanded: String) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn run_command_then_calls_back_after_the_command_exits() {
+        let (tx, rx) = std::sync::mpsc::channel();
+        let marker = std::env::temp_dir().join(format!("ghrw-then-{}", std::process::id()));
+        let _ = std::fs::remove_file(&marker);
+        let cmd = format!("sleep 0.2; touch {}", marker.display());
+        let m = marker.clone();
+        run_command_then(&cmd, &PullRequest::default(), move || {
+            tx.send(m.exists()).unwrap();
+        });
+        let existed = rx.recv_timeout(std::time::Duration::from_secs(5)).unwrap();
+        assert!(existed, "callback ran before the command finished");
+        let _ = std::fs::remove_file(&marker);
+    }
     use crate::github::{AuthorInfo, LabelInfo, PrKind, RepoInfo};
 
     fn sample_pr(title: &str, labels: &[&str]) -> PullRequest {
