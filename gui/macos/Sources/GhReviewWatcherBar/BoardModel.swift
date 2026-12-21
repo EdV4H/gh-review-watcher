@@ -26,6 +26,8 @@ final class BoardModel: ObservableObject {
     }
     /// Index of the highlighted row in `rows` (keyboard selection).
     @Published var selected = 0
+    /// The global shortcut, or why it is not there; shown in the footer.
+    @Published var hotkeyHint: String?
     /// A refresh was asked for and its snapshot has not come yet.
     @Published private(set) var refreshing = false
 
