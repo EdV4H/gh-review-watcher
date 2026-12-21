@@ -53,7 +53,20 @@ if ! mkdir "$LOCK" 2>/dev/null; then
 fi
 WORK="$(mktemp -d)"
 mkdir "$WORK/pr" # Claude の作業ディレクトリ。材料だけを置く
-trap 'rm -rf "$WORK"; rmdir "$LOCK" 2>/dev/null || true' EXIT
+STARTED=0 # 1 のあいだは判定ファイルが「レビュー中」
+cleanup() {
+  local code=$?
+  # 途中で失敗したら「レビュー中」を残さない（残すとアプリで止まって見え、次の push まで再実行もされない）
+  if [ "$STARTED" = 1 ] && [ "$code" != 0 ] &&
+    jq -e '.state == "reviewing"' "$VERDICT" >/dev/null 2>&1; then
+    rm -f "$VERDICT"
+    log "失敗したので「レビュー中」を取り消しました（exit $code）"
+  fi
+  rm -rf "$WORK"
+  rmdir "$LOCK" 2>/dev/null || true
+}
+trap cleanup EXIT
+trap 'log "失敗しました（${LINENO} 行目: ${BASH_COMMAND}）"' ERR
 
 SHA="$(gh api "repos/$REPO/pulls/$NUMBER" --jq .head.sha)"
 
@@ -70,6 +83,7 @@ if [ "${FORCE:-0}" != 1 ] && [ -f "$VERDICT" ] &&
 fi
 
 jq -n --arg sha "$SHA" '{state: "reviewing", reviewed_sha: $sha}' >"$VERDICT"
+STARTED=1
 
 # --- Claude に渡す材料（読むだけ） ------------------------------------------
 gh api "repos/$REPO/pulls/$NUMBER" \
