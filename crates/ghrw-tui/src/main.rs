@@ -65,6 +65,7 @@ const USAGE: &str = "usage:
 async fn run_daemon(args: &[String]) -> Result<(), Box<dyn std::error::Error>> {
     match args.first().map(String::as_str) {
         None => {
+            ghrw_daemon::env::prepare_path();
             let cfg = config::load_config();
             ghrw_daemon::run(cfg).await?;
             Ok(())

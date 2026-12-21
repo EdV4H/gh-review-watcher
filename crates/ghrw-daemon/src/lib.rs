@@ -5,6 +5,8 @@
 //! socket at [`socket_path`]. See `launchd_plist` for running it at login on
 //! macOS.
 
+pub mod env;
+
 use chrono::{NaiveDate, Utc};
 use ghrw_core::action;
 use ghrw_core::config::{ActionCommand, Config};

@@ -265,9 +265,18 @@ plist には今の `PATH` を書き込むので、`gh` や `claude` が見える
 - daemon が止まっていれば「daemon が動いていません」と出し、3 秒ごとにつなぎ直します。
 
 ```bash
-gui/macos/scripts/bundle.sh          # gui/macos/build/GhReviewWatcherBar.app を作る（Xcode か Command Line Tools が必要）
+gui/macos/scripts/bundle.sh          # gui/macos/build/GhReviewWatcherBar.app を作る（Xcode か Command Line Tools と cargo が必要）
 open gui/macos/build/GhReviewWatcherBar.app
 ```
+
+cargo が mise 管理なら `mise exec rust@stable -- gui/macos/scripts/bundle.sh` です。
+
+.app には daemon（`Contents/MacOS/gh-review-watcher`）と examples/scripts のスクリプト（`Contents/Resources/scripts/` に `.sh` を外した名前で）も入ります。
+
+- 初めて開いたとき、ほかに daemon が動いていなければ、アプリの daemon を launchd に登録して動かします（ログイン時にも起動）。一覧の下の「daemon を動かす」で止めたり動かしたりできます。macOS が許可を求めたら「許可する…」からシステム設定のログイン項目で許可してください。
+- アプリの daemon は、起動時にログインシェル（`$SHELL -l -i`）から `PATH` を読むので、`gh`、`claude`、`jq` は端末と同じように見つかります。そのうえで、アプリの中の `Contents/MacOS` と `Contents/Resources/scripts` を前に足すので、`auto-review` などを `~/.local/bin` に置かなくても例の config.toml がそのまま動きます（置いてあっても、アプリの中のものが先に使われます）。
+- 自分で `gh-review-watcher daemon` を動かしたい（開発中など）ときは「daemon を動かす」を切ってください。両方は動かせません（ソケットが 1 つなので）。
+- ログは `/tmp/gh-review-watcher.log`（動作）と `/tmp/gh-review-watcher-daemon.err.log`（launchd の標準エラー）です。
 
 通知と「ログイン時に起動」は .app から起動したときだけ使えます（`swift run --package-path gui/macos` でも動きますが、この 2 つは無効です）。署名はこの Mac 用のアドホック署名なので、ほかの Mac に配るものではありません。
 
