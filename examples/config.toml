@@ -44,6 +44,13 @@ name = "auto-review"
 when = { policy = ["comment_only", "comment_then_approve", "approve_always"] }
 command = "auto-review '{repo}' '{number}' '{policy}' '{rule}' >> /tmp/gh-review-watcher-auto.log 2>&1"
 
+# 方針が「確認」（ask）の新着でも、まとめだけは自動で作っておく（GitHub には書かない）。
+# 最初は手動の「まとめを作る」で試し、慣れたらコメントを外す。
+# [[on_new_pr]]
+# name = "auto-report"
+# when = { kind = "review", policy = "ask" }
+# command = "auto-review '{repo}' '{number}' report '{rule}' >> /tmp/gh-review-watcher-auto.log 2>&1"
+
 # --- on_status_change: 状態が変わった時 ---
 
 # 「自動進行中」になったら（作者が直して push した、ルールを足して新しく当たった等）もう一度 auto-review
@@ -83,13 +90,40 @@ command = "open {url}"
 name = "Rebase (update branch)"
 command = "gh pr update-branch {number} -R {repo} --rebase"
 
+# --- PR まとめ → 判定 ---
+# 「まとめを作る」で Claude が読み取り専用でレビューし、判定ファイルにまとめを残す
+# （GitHub には書かない）。アプリでは Space かまとめボタンでまとめを開き、下の判定
+# ボタンで決める。判定ボタンは when で「判断待ち」（まとめがその head のもの）の PR
+# にだけ出るので、まとめの後に push されたら作り直すまで出ない。
+# recommend に書いた値を判定ファイルがおすすめしていると、そのボタンが色付きになる。
+# submit-review も送る直前に head を確かめ、動いていたら何もしない。
 [[actions]]
-name = "Approve"
-command = "gh pr review {number} -R {repo} --approve --body 'LGTM 👍 (manual)'"
+name = "まとめを作る"
+when = { kind = "review" }
+command = "FORCE=1 auto-review '{repo}' '{number}' report '{rule}' >> /tmp/gh-review-watcher-auto.log 2>&1"
 
 [[actions]]
-name = "Request changes"
-command = "gh pr review {number} -R {repo} --request-changes --body 'CI/変更点を確認してください'"
+name = "Approve"
+when = { kind = "review", status = "decide" }
+recommend = ["approve"]
+command = "submit-review '{repo}' '{number}' approve >> /tmp/gh-review-watcher-auto.log 2>&1"
+
+[[actions]]
+name = "まとめを付けて Approve"
+when = { kind = "review", status = "decide" }
+recommend = ["approve_comment"]
+command = "submit-review '{repo}' '{number}' approve_comment >> /tmp/gh-review-watcher-auto.log 2>&1"
+
+[[actions]]
+name = "まとめコメントを投稿"
+when = { kind = "review", status = "decide" }
+recommend = ["comment", "request_changes"]
+command = "submit-review '{repo}' '{number}' comment >> /tmp/gh-review-watcher-auto.log 2>&1"
+
+[[actions]]
+name = "見送り"
+when = { kind = "review", status = "decide" }
+command = "submit-review '{repo}' '{number}' skip >> /tmp/gh-review-watcher-auto.log 2>&1"
 
 [[actions]]
 name = "Open CI checks (web)"

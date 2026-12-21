@@ -1,9 +1,9 @@
 use super::*;
-use ghrw_core::config::ActionCommand;
 use ghrw_core::github::{PrKind, RepoInfo};
 use ghrw_core::poll::StatusChange;
 use ghrw_core::status::Status;
 use ghrw_core::store::AutoAction;
+use ghrw_core::verdict::Verdict;
 use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
 use tokio::net::unix::{OwnedReadHalf, OwnedWriteHalf};
 use tokio::time::{timeout, Duration};
@@ -180,6 +180,7 @@ async fn requests_are_acknowledged() {
             name: "noop".into(),
             command: "true".into(),
             when: None,
+            recommend: Vec::new(),
         }],
         ..Config::default()
     };
@@ -316,4 +317,47 @@ fn plist_runs_daemon_with_path() {
     assert!(p.contains("<string>/opt/bin/gh-review-watcher</string>\n    <string>daemon</string>"));
     assert!(p.contains("<string>/opt/homebrew/bin:/usr/bin</string>"));
     assert!(p.contains(LAUNCHD_LABEL));
+}
+
+#[test]
+fn snapshot_lists_the_actions_each_pr_can_use() {
+    let action = |name: &str, status: &[&str], recommend: &[&str]| ActionCommand {
+        name: name.into(),
+        command: "true".into(),
+        when: (!status.is_empty()).then(|| ghrw_core::config::When {
+            status: status.iter().map(|s| s.to_string()).collect(),
+            ..Default::default()
+        }),
+        recommend: recommend.iter().map(|s| s.to_string()).collect(),
+    };
+    let config = Config {
+        actions: vec![
+            action("anywhere", &[], &[]),
+            action("decide-only", &["decide"], &["comment", "request_changes"]),
+        ],
+        ..Config::default()
+    };
+    let verdict = |sha: &str| Verdict {
+        state: VerdictState::Done,
+        reviewed_sha: sha.into(),
+        recommend: Some("request_changes".into()),
+        ..Verdict::default()
+    };
+    let mut decide = pr(1, Status::Decide);
+    decide.detail.head_sha = "h1".into();
+    decide.verdict = Some(verdict("h1"));
+    let mut pushed = pr(3, Status::Decide);
+    pushed.detail.head_sha = "h2".into();
+    pushed.verdict = Some(verdict("h1"));
+    let snap = snapshot(vec![decide, pr(2, Status::Ready), pushed]);
+    let ServerMsg::Snapshot { prs, actions, .. } = snapshot_msg(&snap, &config) else {
+        panic!("not a snapshot");
+    };
+    assert_eq!(actions, vec!["anywhere", "decide-only"]);
+    assert_eq!(prs[0].actions, vec!["anywhere", "decide-only"]);
+    assert_eq!(prs[0].recommended_action.as_deref(), Some("decide-only"));
+    assert_eq!(prs[1].actions, vec!["anywhere"]);
+    assert_eq!(prs[1].recommended_action, None);
+    // The verdict is for an older head, so it recommends nothing.
+    assert_eq!(prs[2].recommended_action, None);
 }

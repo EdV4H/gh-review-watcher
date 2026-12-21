@@ -46,6 +46,14 @@ pub struct Pr {
     pub policy_label: Option<String>,
     pub rule: Option<RuleRef>,
     pub verdict: Option<Verdict>,
+    /// Names of the `[[actions]]` whose `when` matches this PR, for buttons
+    /// next to it (the snapshot's `actions` lists them all).
+    #[serde(default)]
+    pub actions: Vec<String>,
+    /// The one of `actions` that the verdict's `recommend` points at (an
+    /// action lists what it stands for in `recommend`).
+    #[serde(default)]
+    pub recommended_action: Option<String>,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
@@ -58,7 +66,7 @@ pub struct RuleRef {
 
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 pub struct Verdict {
-    /// `reviewing` or `done`.
+    /// `reviewing`, `done` or `skipped`.
     pub state: String,
     pub reviewed_sha: String,
     pub must: u32,
@@ -66,6 +74,26 @@ pub struct Verdict {
     pub nit: u32,
     pub recommend: Option<String>,
     pub report: Option<String>,
+    /// Overview of the review, one or two sentences.
+    #[serde(default)]
+    pub summary: Option<String>,
+    /// must, then want, then nit.
+    #[serde(default)]
+    pub findings: Vec<Finding>,
+}
+
+/// One review finding; lines are in the PR's head at `reviewed_sha`.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+pub struct Finding {
+    /// `must`, `want` or `nit`.
+    pub severity: String,
+    pub title: String,
+    pub path: String,
+    pub line_start: u32,
+    pub line_end: Option<u32>,
+    pub problem: String,
+    pub impact: String,
+    pub suggestion: String,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
@@ -262,7 +290,20 @@ mod tests {
                 nit: 0,
                 recommend: Some("request_changes".into()),
                 report: Some("/tmp/r.md".into()),
+                summary: Some("要修正 1 件です。".into()),
+                findings: vec![Finding {
+                    severity: "must".into(),
+                    title: "Null check".into(),
+                    path: "src/a.rs".into(),
+                    line_start: 10,
+                    line_end: Some(12),
+                    problem: "p".into(),
+                    impact: "i".into(),
+                    suggestion: "s".into(),
+                }],
             }),
+            actions: vec!["Approve".into(), "まとめコメント".into()],
+            recommended_action: Some("まとめコメント".into()),
         };
         let assigned = Pr {
             repo: "acme/web".into(),

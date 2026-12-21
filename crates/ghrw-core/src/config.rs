@@ -46,6 +46,11 @@ pub struct ActionCommand {
     /// Optional filter; the hook only runs for PRs it matches.
     #[serde(default)]
     pub when: Option<When>,
+    /// For `[[actions]]`: the clients highlight this button when the PR's
+    /// verdict recommends one of these (`approve`, `comment`,
+    /// `request_changes`).
+    #[serde(default)]
+    pub recommend: Vec<String>,
 }
 
 impl ActionCommand {

@@ -31,6 +31,8 @@ pub enum Status {
     WaitingAuthor,
     /// The viewer approved the current head.
     Approved,
+    /// The viewer let this head go without a review (見送り).
+    Skipped,
 
     // The viewer's own PRs.
     /// A reviewer asked for changes on the current head, or an unresolved
@@ -57,6 +59,7 @@ impl Status {
             Status::Auto => "auto",
             Status::WaitingAuthor => "waiting_author",
             Status::Approved => "approved",
+            Status::Skipped => "skipped",
             Status::Action => "action",
             Status::CiFailed => "ci_failed",
             Status::Conflict => "conflict",
@@ -75,6 +78,7 @@ impl Status {
             Status::Auto => "自動進行中",
             Status::WaitingAuthor => "作者待ち",
             Status::Approved => "Approve 済み",
+            Status::Skipped => "見送り",
             Status::Action => "要対応",
             Status::CiFailed => "CI 失敗",
             Status::Conflict => "コンフリクト",
@@ -102,7 +106,7 @@ impl Status {
     }
 }
 
-pub const ALL: [Status; 13] = [
+pub const ALL: [Status; 14] = [
     Status::New,
     Status::Rereview,
     Status::Decide,
@@ -110,6 +114,7 @@ pub const ALL: [Status; 13] = [
     Status::Auto,
     Status::WaitingAuthor,
     Status::Approved,
+    Status::Skipped,
     Status::Action,
     Status::CiFailed,
     Status::Conflict,
@@ -138,6 +143,14 @@ fn classify_review(pr: &PullRequest, login: &str) -> Status {
         return base;
     }
     // Still needs a review: automation and Claude's progress refine it.
+    // The viewer let this head go (見送り); a new push brings it back.
+    let skipped_on_head = pr
+        .verdict
+        .as_ref()
+        .is_some_and(|v| v.state == VerdictState::Skipped && v.is_for(&pr.detail.head_sha));
+    if skipped_on_head {
+        return Status::Skipped;
+    }
     let verdict_on_head = pr
         .verdict
         .as_ref()
@@ -484,6 +497,25 @@ mod tests {
             verdict(VerdictState::Done, "head"),
         );
         assert_eq!(classify(&p, ME), Some(Status::Auto), "approves by itself");
+    }
+
+    #[test]
+    fn skipped_head_leaves_today_until_the_next_push() {
+        for policy in [Policy::Ask, Policy::CommentOnly] {
+            let p = with(
+                rv(true, vec![]),
+                policy,
+                verdict(VerdictState::Skipped, "head"),
+            );
+            assert_eq!(classify(&p, ME), Some(Status::Skipped), "{policy:?}");
+        }
+        assert!(!Status::Skipped.needs_me());
+        let p = with(
+            rv(true, vec![]),
+            Policy::Ask,
+            verdict(VerdictState::Skipped, "old"),
+        );
+        assert_eq!(classify(&p, ME), Some(Status::New));
     }
 
     #[test]

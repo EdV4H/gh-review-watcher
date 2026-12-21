@@ -6,38 +6,46 @@ struct BoardView: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 8) {
-            Picker("", selection: $model.tab) {
-                ForEach(Tab.allCases) { tab in
-                    Text("\(tab.label) \(model.count(in: tab))").tag(tab)
-                }
+            if let pr = model.summaryPr {
+                SummaryView(pr: pr, model: model)
+                    .frame(minHeight: 200, idealHeight: 500, maxHeight: 520)
+            } else {
+                list
             }
-            .pickerStyle(.segmented)
-            .labelsHidden()
-
-            HStack {
-                Picker("", selection: $model.filter) {
-                    ForEach(TimeFilter.allCases) { f in Text(f.label).tag(f) }
-                }
-                .pickerStyle(.segmented)
-                .labelsHidden()
-                .frame(width: 160)
-                .help("更新された時間で絞る（Tab で切り替え）")
-                Spacer()
-                if model.refreshing {
-                    ProgressView().controlSize(.small)
-                    Text("取得中…").font(.caption).foregroundStyle(.secondary)
-                }
-            }
-
-            content
-                .frame(minHeight: 120, idealHeight: 420, maxHeight: 440)
-
             Divider()
             Footer(model: model)
         }
         .padding(10)
         .frame(width: 520)
         .background(KeyCommands(model: model))
+    }
+
+    @ViewBuilder private var list: some View {
+        Picker("", selection: $model.tab) {
+            ForEach(Tab.allCases) { tab in
+                Text("\(tab.label) \(model.count(in: tab))").tag(tab)
+            }
+        }
+        .pickerStyle(.segmented)
+        .labelsHidden()
+
+        HStack {
+            Picker("", selection: $model.filter) {
+                ForEach(TimeFilter.allCases) { f in Text(f.label).tag(f) }
+            }
+            .pickerStyle(.segmented)
+            .labelsHidden()
+            .frame(width: 160)
+            .help("更新された時間で絞る（Tab で切り替え）")
+            Spacer()
+            if model.refreshing {
+                ProgressView().controlSize(.small)
+                Text("取得中…").font(.caption).foregroundStyle(.secondary)
+            }
+        }
+
+        content
+            .frame(minHeight: 120, idealHeight: 420, maxHeight: 440)
     }
 
     @ViewBuilder private var content: some View {
@@ -122,6 +130,18 @@ struct PrRow: View {
                 .lineLimit(1)
             }
             Spacer(minLength: 0)
+            if pr.verdict?.hasSummary == true {
+                Button {
+                    onClick()
+                    model.openSummary(pr)
+                } label: {
+                    Text("まとめ").font(.caption.weight(.semibold))
+                }
+                .buttonStyle(.bordered)
+                .controlSize(.small)
+                .tint(pr.recommendedAction != nil ? .orange : nil)
+                .help("まとめを開く（Space）")
+            }
         }
         .padding(.vertical, 4)
         .padding(.horizontal, 6)
@@ -146,10 +166,15 @@ struct PrRow: View {
             Button("on_select を実行") { model.activate(pr) }
         }
         Button("ブラウザで開く") { model.open(pr.url) }
-        if !model.snapshot.actions.isEmpty {
+        if pr.kind != "assigned" {
+            Button("まとめを見る") { model.openSummary(pr) }
+        }
+        if !pr.actions.isEmpty {
             Divider()
-            ForEach(model.snapshot.actions, id: \.self) { name in
-                Button(name) { model.run(action: name, on: pr) }
+            ForEach(pr.actions, id: \.self) { name in
+                Button(name == pr.recommendedAction ? "\(name)（おすすめ）" : name) {
+                    model.run(action: name, on: pr)
+                }
             }
         }
         if pr.kind != "mine" {
@@ -179,6 +204,7 @@ struct PrRow: View {
 
     private func verdictText(_ v: Verdict) -> String {
         if v.state == "reviewing" { return "Claude レビュー中" }
+        if v.state == "skipped" { return "見送り" }
         return "must \(v.must) / want \(v.want) / nit \(v.nit)"
     }
 }
@@ -279,24 +305,33 @@ struct Footer: View {
 }
 
 /// The TUI's keys, as invisible buttons with keyboard shortcuts: j/k and
-/// arrows move, Enter runs on_select (or opens), 1-4 switch tabs, Tab cycles
-/// the time filter, r refreshes. Right-click covers the TUI's `a` and `R`.
+/// arrows move, Enter runs on_select (or opens), Space opens the summary,
+/// 1-4 switch tabs, Tab cycles the time filter, r refreshes. Right-click
+/// covers the TUI's `a` and `R`. In the summary, Esc / Delete / Space go back.
 struct KeyCommands: View {
     @ObservedObject var model: BoardModel
 
     var body: some View {
         ZStack {
-            key("j") { model.moveSelection(1) }
-            key(.downArrow) { model.moveSelection(1) }
-            key("k") { model.moveSelection(-1) }
-            key(.upArrow) { model.moveSelection(-1) }
-            key(.return) { model.activateSelected() }
-            key("1") { model.tab = .today }
-            key("2") { model.tab = .review }
-            key("3") { model.tab = .mine }
-            key("4") { model.tab = .auto }
-            key(.tab) { model.filter = model.filter.next }
-            key("r") { model.refresh() }
+            if model.summaryPr != nil {
+                key(.escape) { model.closeSummary() }
+                key(.delete) { model.closeSummary() }
+                key(.space) { model.closeSummary() }
+                key("r") { model.refresh() }
+            } else {
+                key("j") { model.moveSelection(1) }
+                key(.downArrow) { model.moveSelection(1) }
+                key("k") { model.moveSelection(-1) }
+                key(.upArrow) { model.moveSelection(-1) }
+                key(.return) { model.activateSelected() }
+                key(.space) { model.openSummaryForSelected() }
+                key("1") { model.tab = .today }
+                key("2") { model.tab = .review }
+                key("3") { model.tab = .mine }
+                key("4") { model.tab = .auto }
+                key(.tab) { model.filter = model.filter.next }
+                key("r") { model.refresh() }
+            }
         }
         .frame(width: 0, height: 0)
         .opacity(0)

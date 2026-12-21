@@ -63,7 +63,7 @@ public enum TimeFilter: String, CaseIterable, Identifiable {
 /// Status ids in the order the TUI sorts them (`Status::ALL` in ghrw-core).
 public let statusOrder = [
     "new", "rereview", "decide", "reviewing", "auto", "waiting_author", "approved",
-    "action", "ci_failed", "conflict", "ready", "waiting_review", "draft",
+    "skipped", "action", "ci_failed", "conflict", "ready", "waiting_review", "draft",
 ]
 
 public struct RulePolicy: Identifiable, Hashable {
