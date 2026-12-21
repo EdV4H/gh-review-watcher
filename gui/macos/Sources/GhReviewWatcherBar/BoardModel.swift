@@ -119,9 +119,25 @@ final class BoardModel: ObservableObject {
         activate(rows[selected])
     }
 
-    /// Click or Enter: `[on_select]` when the daemon has one (like the TUI's
-    /// Enter), otherwise open the PR.
+    /// `o` on the highlighted row.
+    func runOnSelectForSelected() {
+        guard tab != .auto, rows.indices.contains(selected) else { return }
+        runOnSelect(rows[selected])
+    }
+
+    /// Click or Enter: open the PR's summary. Assigned PRs have no summary,
+    /// so they get `[on_select]` instead.
     func activate(_ pr: Pr) {
+        if pr.kind == "assigned" {
+            runOnSelect(pr)
+        } else {
+            openSummary(pr)
+        }
+    }
+
+    /// `o` or the context menu: `[on_select]` when the daemon has one (the
+    /// TUI's Enter), otherwise open the PR in the browser.
+    func runOnSelect(_ pr: Pr) {
         if snapshot.hasOnSelect {
             send(.select(repo: pr.repo, number: pr.number))
         } else {
