@@ -20,6 +20,9 @@
           version = "0.1.0";
           src = ./.;
           cargoLock.lockFile = ./Cargo.lock;
+          # nix の macOS SDK には libsqlite3 が無いので、 リンク先を明示的に渡す
+          # (無いと darwin で `ld: library not found for -lsqlite3` になる)
+          buildInputs = [pkgs.sqlite];
         };
 
         devShells.default = pkgs.mkShell {
