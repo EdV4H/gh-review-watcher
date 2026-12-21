@@ -1,0 +1,202 @@
+name: Release
+
+# Push a tag like v0.2.0 (it must match `version` in Cargo.toml) to build and
+# publish a GitHub Release with:
+#   GhReviewWatcherBar-<version>.zip                    menu bar app (daemon + scripts inside), Apple Silicon + Intel
+#   gh-review-watcher-<version>-macos-universal.tar.gz  CLI / TUI / daemon
+#   gh-review-watcher-<version>-linux-x86_64.tar.gz     CLI / TUI / daemon
+#
+# Signing is optional. Without the secrets below the app is ad-hoc signed
+# (macOS asks the user to allow it on first launch). With them it is signed
+# with a Developer ID and notarized:
+#   MACOS_CERT_P12_BASE64   Developer ID Application certificate (.p12), base64
+#   MACOS_CERT_PASSWORD     its password
+#   MACOS_SIGN_IDENTITY     e.g. "Developer ID Application: Name (TEAMID)"
+#   APPLE_API_KEY_BASE64    App Store Connect API key (.p8), base64
+#   APPLE_API_KEY_ID        its key id
+#   APPLE_API_ISSUER        its issuer id
+#
+# Pull requests that touch this file or the bundle script run the same build
+# without publishing.
+
+on:
+  push:
+    tags: ["v*"]
+  pull_request:
+    paths:
+      - .github/workflows/release.yml
+      - gui/macos/scripts/**
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  version:
+    name: Version
+    runs-on: ubuntu-latest
+    outputs:
+      version: ${{ steps.v.outputs.version }}
+    steps:
+      - uses: actions/checkout@v6
+      - id: v
+        run: |
+          version="$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | head -1)"
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+          if [ "${GITHUB_REF_TYPE}" = tag ] && [ "${GITHUB_REF_NAME}" != "v$version" ]; then
+            echo "::error::tag ${GITHUB_REF_NAME} does not match Cargo.toml version $version"
+            exit 1
+          fi
+
+  macos:
+    name: macOS (app + CLI)
+    needs: version
+    runs-on: macos-latest
+    env:
+      VERSION: ${{ needs.version.outputs.version }}
+    steps:
+      - uses: actions/checkout@v6
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: aarch64-apple-darwin,x86_64-apple-darwin
+      - name: Build the universal binary
+        run: |
+          cargo build --release --locked --bin gh-review-watcher --target aarch64-apple-darwin
+          cargo build --release --locked --bin gh-review-watcher --target x86_64-apple-darwin
+          mkdir -p dist
+          lipo -create -output dist/gh-review-watcher \
+            target/aarch64-apple-darwin/release/gh-review-watcher \
+            target/x86_64-apple-darwin/release/gh-review-watcher
+          lipo -info dist/gh-review-watcher
+      - name: Import the signing certificate
+        id: cert
+        env:
+          P12: ${{ secrets.MACOS_CERT_P12_BASE64 }}
+          P12_PASSWORD: ${{ secrets.MACOS_CERT_PASSWORD }}
+          IDENTITY: ${{ secrets.MACOS_SIGN_IDENTITY }}
+        run: |
+          if [ -z "$P12" ] || [ -z "$IDENTITY" ]; then
+            echo "No certificate: the app is ad-hoc signed."
+            exit 0
+          fi
+          keychain="$RUNNER_TEMP/sign.keychain-db"
+          pass="$(uuidgen)"
+          security create-keychain -p "$pass" "$keychain"
+          security set-keychain-settings -lut 21600 "$keychain"
+          security unlock-keychain -p "$pass" "$keychain"
+          echo "$P12" | base64 --decode > "$RUNNER_TEMP/cert.p12"
+          security import "$RUNNER_TEMP/cert.p12" -k "$keychain" -P "$P12_PASSWORD" -T /usr/bin/codesign
+          security set-key-partition-list -S apple-tool:,apple: -s -k "$pass" "$keychain"
+          security list-keychains -d user -s "$keychain" $(security list-keychains -d user | tr -d '"')
+          rm "$RUNNER_TEMP/cert.p12"
+          echo "identity=$IDENTITY" >> "$GITHUB_OUTPUT"
+      - name: Bundle the app
+        env:
+          UNIVERSAL: "1"
+          DAEMON_BIN: ${{ github.workspace }}/dist/gh-review-watcher
+          SIGN_IDENTITY: ${{ steps.cert.outputs.identity }}
+        run: |
+          gui/macos/scripts/bundle.sh
+          app=gui/macos/build/GhReviewWatcherBar.app
+          lipo -info "$app/Contents/MacOS/GhReviewWatcherBar"
+          codesign --verify --deep --strict --verbose=2 "$app"
+      - name: Notarize
+        if: steps.cert.outputs.identity != ''
+        env:
+          KEY: ${{ secrets.APPLE_API_KEY_BASE64 }}
+          KEY_ID: ${{ secrets.APPLE_API_KEY_ID }}
+          ISSUER: ${{ secrets.APPLE_API_ISSUER }}
+        run: |
+          if [ -z "$KEY" ]; then
+            echo "::warning::signed but not notarized (no APPLE_API_KEY_BASE64)"
+            exit 0
+          fi
+          echo "$KEY" | base64 --decode > "$RUNNER_TEMP/key.p8"
+          app=gui/macos/build/GhReviewWatcherBar.app
+          ditto -c -k --keepParent "$app" "$RUNNER_TEMP/notarize.zip"
+          xcrun notarytool submit "$RUNNER_TEMP/notarize.zip" \
+            --key "$RUNNER_TEMP/key.p8" --key-id "$KEY_ID" --issuer "$ISSUER" --wait
+          xcrun stapler staple "$app"
+          spctl --assess --type execute --verbose "$app"
+          rm "$RUNNER_TEMP/key.p8"
+      - name: Package
+        run: |
+          ditto -c -k --keepParent gui/macos/build/GhReviewWatcherBar.app "dist/GhReviewWatcherBar-$VERSION.zip"
+          cli="gh-review-watcher-$VERSION-macos-universal"
+          mkdir -p "dist/$cli"
+          cp dist/gh-review-watcher README.md "dist/$cli/"
+          cp -R examples "dist/$cli/"
+          [ -f LICENSE ] && cp LICENSE* "dist/$cli/" || true
+          tar -C dist -czf "dist/$cli.tar.gz" "$cli"
+          (cd dist && shasum -a 256 *.zip *.tar.gz > SHA256SUMS-macos.txt)
+          cat dist/SHA256SUMS-macos.txt
+      - uses: actions/upload-artifact@v4
+        with:
+          name: macos
+          path: |
+            dist/*.zip
+            dist/*.tar.gz
+            dist/SHA256SUMS-macos.txt
+
+  linux:
+    name: Linux (CLI)
+    needs: version
+    runs-on: ubuntu-latest
+    env:
+      VERSION: ${{ needs.version.outputs.version }}
+    steps:
+      - uses: actions/checkout@v6
+      - uses: dtolnay/rust-toolchain@stable
+      - name: Build and package
+        run: |
+          cargo build --release --locked --bin gh-review-watcher
+          cli="gh-review-watcher-$VERSION-linux-x86_64"
+          mkdir -p "dist/$cli"
+          cp target/release/gh-review-watcher README.md "dist/$cli/"
+          cp -R examples "dist/$cli/"
+          [ -f LICENSE ] && cp LICENSE* "dist/$cli/" || true
+          tar -C dist -czf "dist/$cli.tar.gz" "$cli"
+          (cd dist && sha256sum *.tar.gz > SHA256SUMS-linux.txt)
+      - uses: actions/upload-artifact@v4
+        with:
+          name: linux
+          path: |
+            dist/*.tar.gz
+            dist/SHA256SUMS-linux.txt
+
+  publish:
+    name: Publish
+    if: github.ref_type == 'tag'
+    needs: [version, macos, linux]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v6
+      - uses: actions/download-artifact@v4
+        with:
+          path: dist
+          merge-multiple: true
+      - name: Release notes
+        run: |
+          # The CHANGELOG section for this version, if there is one.
+          awk -v v="$VERSION" '
+            $0 ~ "^## \\[?" v "\\]?" { on = 1; next }
+            on && /^## / { exit }
+            on { print }
+          ' CHANGELOG.md 2>/dev/null > notes.md || true
+          [ -s notes.md ] || echo "See the commits since the previous release." > notes.md
+          cat notes.md
+        env:
+          VERSION: ${{ needs.version.outputs.version }}
+      - name: Create the release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          cat dist/SHA256SUMS-*.txt > dist/SHA256SUMS.txt
+          rm dist/SHA256SUMS-*.txt
+          gh release create "$GITHUB_REF_NAME" dist/* \
+            --title "$GITHUB_REF_NAME" --notes-file notes.md --verify-tag
