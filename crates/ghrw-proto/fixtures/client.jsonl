@@ -1,4 +1,5 @@
 {"type":"refresh"}
 {"type":"run_action","repo":"acme/api","number":42,"action":"Open in browser"}
 {"type":"add_rule","target":{"field":"author","value":"alice"},"policy":"comment_only","review_by":"2027-01-19"}
+{"type":"select","repo":"acme/api","number":42}
 {"type":"add_rule","target":{"field":"label","value":"yolo"},"policy":"ask","review_by":null}

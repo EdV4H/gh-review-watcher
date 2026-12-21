@@ -248,6 +248,7 @@ mod tests {
             auto_actions: vec![],
             polled_at: String::new(),
             actions: vec!["Approve".into()],
+            has_on_select: false,
         };
         match ui_event_of(msg) {
             Some(UiEvent::Snapshot { snap, actions }) => {

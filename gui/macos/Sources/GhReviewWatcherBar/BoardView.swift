@@ -8,11 +8,26 @@ struct BoardView: View {
         VStack(alignment: .leading, spacing: 8) {
             Picker("", selection: $model.tab) {
                 ForEach(Tab.allCases) { tab in
-                    Text("\(tab.label) \(model.snapshot.count(in: tab))").tag(tab)
+                    Text("\(tab.label) \(model.count(in: tab))").tag(tab)
                 }
             }
             .pickerStyle(.segmented)
             .labelsHidden()
+
+            HStack {
+                Picker("", selection: $model.filter) {
+                    ForEach(TimeFilter.allCases) { f in Text(f.label).tag(f) }
+                }
+                .pickerStyle(.segmented)
+                .labelsHidden()
+                .frame(width: 160)
+                .help("更新された時間で絞る（Tab で切り替え）")
+                Spacer()
+                if model.refreshing {
+                    ProgressView().controlSize(.small)
+                    Text("取得中…").font(.caption).foregroundStyle(.secondary)
+                }
+            }
 
             content
                 .frame(minHeight: 120, maxHeight: 440)
@@ -22,6 +37,7 @@ struct BoardView: View {
         }
         .padding(10)
         .frame(width: 520)
+        .background(KeyCommands(model: model))
     }
 
     @ViewBuilder private var content: some View {
@@ -35,17 +51,25 @@ struct BoardView: View {
             Placeholder(text: "接続中…", detail: nil)
         case .connected:
             if model.tab == .auto {
-                AutoList(actions: model.snapshot.autoActions, open: model.open)
+                AutoList(actions: model.snapshot.autoActions, selected: model.selected, open: model.open)
             } else {
-                let rows = model.snapshot.rows(in: model.tab)
+                let rows = model.rows
                 if rows.isEmpty {
                     Placeholder(text: model.tab == .today ? "今やることはありません" : "PR はありません", detail: nil)
                 } else {
-                    ScrollView {
-                        LazyVStack(alignment: .leading, spacing: 2) {
-                            ForEach(rows) { pr in
-                                PrRow(pr: pr, model: model)
+                    ScrollViewReader { proxy in
+                        ScrollView {
+                            LazyVStack(alignment: .leading, spacing: 2) {
+                                ForEach(Array(rows.enumerated()), id: \.element.id) { i, pr in
+                                    PrRow(pr: pr, isSelected: i == model.selected, model: model) {
+                                        model.selected = i
+                                    }
+                                    .id(pr.id)
+                                }
                             }
+                        }
+                        .onChange(of: model.selected) { i in
+                            if rows.indices.contains(i) { proxy.scrollTo(rows[i].id) }
                         }
                     }
                 }
@@ -71,7 +95,10 @@ struct Placeholder: View {
 
 struct PrRow: View {
     let pr: Pr
+    let isSelected: Bool
     @ObservedObject var model: BoardModel
+    /// Called before the click runs, to move the keyboard selection here.
+    let onClick: () -> Void
     @State private var hover = false
 
     var body: some View {
@@ -98,14 +125,26 @@ struct PrRow: View {
         }
         .padding(.vertical, 4)
         .padding(.horizontal, 6)
-        .background(hover ? Color.primary.opacity(0.08) : .clear, in: RoundedRectangle(cornerRadius: 5))
+        .background(background, in: RoundedRectangle(cornerRadius: 5))
         .contentShape(Rectangle())
         .onHover { hover = $0 }
-        .onTapGesture { model.open(pr.url) }
+        .onTapGesture {
+            onClick()
+            model.activate(pr)
+        }
+        .help(model.snapshot.hasOnSelect ? "クリック / Enter で on_select を実行" : "クリック / Enter でブラウザで開く")
         .contextMenu { menu }
     }
 
+    private var background: Color {
+        if isSelected { return Color.accentColor.opacity(0.22) }
+        return hover ? Color.primary.opacity(0.08) : .clear
+    }
+
     @ViewBuilder private var menu: some View {
+        if model.snapshot.hasOnSelect {
+            Button("on_select を実行") { model.activate(pr) }
+        }
         Button("ブラウザで開く") { model.open(pr.url) }
         if !model.snapshot.actions.isEmpty {
             Divider()
@@ -170,6 +209,7 @@ struct StatusBadge: View {
 
 struct AutoList: View {
     let actions: [AutoAction]
+    let selected: Int
     let open: (String) -> Void
 
     var body: some View {
@@ -178,7 +218,7 @@ struct AutoList: View {
         } else {
             ScrollView {
                 LazyVStack(alignment: .leading, spacing: 6) {
-                    ForEach(actions) { a in
+                    ForEach(Array(actions.enumerated()), id: \.element.id) { i, a in
                         VStack(alignment: .leading, spacing: 2) {
                             HStack {
                                 Text(a.action).font(.caption.weight(.semibold))
@@ -193,6 +233,9 @@ struct AutoList: View {
                                 .foregroundStyle(.secondary)
                                 .lineLimit(2)
                         }
+                        .padding(4)
+                        .background(i == selected ? Color.accentColor.opacity(0.22) : .clear,
+                                    in: RoundedRectangle(cornerRadius: 5))
                         .contentShape(Rectangle())
                         .onTapGesture { if let u = a.url { open(u.absoluteString) } }
                     }
@@ -229,5 +272,35 @@ struct Footer: View {
         }
         .font(.caption)
         .lineLimit(2)
+    }
+}
+
+/// The TUI's keys, as invisible buttons with keyboard shortcuts: j/k and
+/// arrows move, Enter runs on_select (or opens), 1-4 switch tabs, Tab cycles
+/// the time filter, r refreshes. Right-click covers the TUI's `a` and `R`.
+struct KeyCommands: View {
+    @ObservedObject var model: BoardModel
+
+    var body: some View {
+        ZStack {
+            key("j") { model.moveSelection(1) }
+            key(.downArrow) { model.moveSelection(1) }
+            key("k") { model.moveSelection(-1) }
+            key(.upArrow) { model.moveSelection(-1) }
+            key(.return) { model.activateSelected() }
+            key("1") { model.tab = .today }
+            key("2") { model.tab = .review }
+            key("3") { model.tab = .mine }
+            key("4") { model.tab = .auto }
+            key(.tab) { model.filter = model.filter.next }
+            key("r") { model.refresh() }
+        }
+        .frame(width: 0, height: 0)
+        .opacity(0)
+        .accessibilityHidden(true)
+    }
+
+    private func key(_ k: KeyEquivalent, _ action: @escaping () -> Void) -> some View {
+        Button("", action: action).keyboardShortcut(k, modifiers: [])
     }
 }

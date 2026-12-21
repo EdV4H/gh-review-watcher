@@ -148,6 +148,7 @@ fn snapshot_msg(snap: &Snapshot, config: &Config) -> ServerMsg {
         auto_actions: snap.auto_actions.iter().map(wire::action_to_wire).collect(),
         polled_at: Utc::now().to_rfc3339(),
         actions: config.actions.iter().map(|a| a.name.clone()).collect(),
+        has_on_select: config.on_select.is_some(),
     }
 }
 
@@ -276,6 +277,21 @@ fn handle_request(msg: ClientMsg, ctx: &ClientCtx) -> ServerMsg {
             };
             action::run_command(&act.command, pr);
             ack(true, format!("ran '{name}' on {repo}#{number}"))
+        }
+        ClientMsg::Select { repo, number } => {
+            let Some(on_select) = &ctx.config.on_select else {
+                return ack(false, "no [on_select] in config.toml".to_string());
+            };
+            let shared = ctx.shared.lock().unwrap();
+            let Some(pr) = shared
+                .prs
+                .iter()
+                .find(|p| p.repo() == repo && p.number == number)
+            else {
+                return ack(false, format!("{repo}#{number} is not in the list"));
+            };
+            action::run_command(&on_select.command, pr);
+            ack(true, format!("ran on_select on {repo}#{number}"))
         }
         ClientMsg::AddRule {
             target,

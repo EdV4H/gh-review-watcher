@@ -226,8 +226,55 @@ async fn requests_are_acknowledged() {
         other => panic!("{other:?}"),
     }
 
+    // No [on_select] in this config.
+    c.send(&ClientMsg::Select {
+        repo: "o/r".into(),
+        number: 3,
+    })
+    .await;
+    match c.recv().await {
+        ServerMsg::Ack { ok, message } => assert!(!ok && message.contains("on_select")),
+        other => panic!("{other:?}"),
+    }
+
     c.write.write_all(b"not json\n").await.unwrap();
     assert!(matches!(c.recv().await, ServerMsg::Ack { ok: false, .. }));
+}
+
+#[tokio::test]
+async fn select_runs_on_select() {
+    let marker = std::env::temp_dir().join(format!("ghrw-select-{}", rand_suffix()));
+    let config = Config {
+        on_select: Some(ghrw_core::config::SelectCommand {
+            command: format!("echo {{number}} > {}", marker.display()),
+        }),
+        ..Config::default()
+    };
+    let h = start(config).await;
+    h.events
+        .send(WatcherEvent::Updated(snapshot(vec![pr(3, Status::Draft)])))
+        .unwrap();
+    tokio::time::sleep(Duration::from_millis(100)).await;
+    let mut c = Client::connect(&h.path).await;
+    c.recv().await; // hello
+    match c.recv().await {
+        ServerMsg::Snapshot { has_on_select, .. } => assert!(has_on_select),
+        other => panic!("{other:?}"),
+    }
+    c.send(&ClientMsg::Select {
+        repo: "o/r".into(),
+        number: 3,
+    })
+    .await;
+    assert!(matches!(c.recv().await, ServerMsg::Ack { ok: true, .. }));
+    for _ in 0..50 {
+        if marker.exists() {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+    assert_eq!(std::fs::read_to_string(&marker).unwrap().trim(), "3");
+    let _ = std::fs::remove_file(&marker);
 }
 
 #[tokio::test]

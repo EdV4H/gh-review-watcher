@@ -25,6 +25,41 @@ public enum Tab: String, CaseIterable, Identifiable {
     }
 }
 
+/// Only PRs updated recently, like the TUI's Tab key.
+public enum TimeFilter: String, CaseIterable, Identifiable {
+    case all, day, week
+
+    public var id: String { rawValue }
+
+    public var label: String {
+        switch self {
+        case .all: return "全部"
+        case .day: return "24h"
+        case .week: return "7d"
+        }
+    }
+
+    public var next: TimeFilter {
+        switch self {
+        case .all: return .day
+        case .day: return .week
+        case .week: return .all
+        }
+    }
+
+    /// PRs whose time cannot be read are kept, like the TUI.
+    public func contains(_ pr: Pr, now: Date = Date()) -> Bool {
+        let hours: Double
+        switch self {
+        case .all: return true
+        case .day: hours = 24
+        case .week: hours = 24 * 7
+        }
+        guard let t = parseTime(pr.updatedAt) else { return true }
+        return now.timeIntervalSince(t) < hours * 3600
+    }
+}
+
 /// Status ids in the order the TUI sorts them (`Status::ALL` in ghrw-core).
 public let statusOrder = [
     "new", "rereview", "decide", "reviewing", "auto", "waiting_author", "approved",
@@ -50,8 +85,8 @@ public let ruleReviewDays = 30
 extension Snapshot {
     /// The rows of a tab: ones that need the viewer first, then by status,
     /// then most recently updated. Same order as the TUI.
-    public func rows(in tab: Tab) -> [Pr] {
-        prs.filter(tab.contains).sorted { a, b in
+    public func rows(in tab: Tab, filter: TimeFilter = .all, now: Date = Date()) -> [Pr] {
+        prs.filter { tab.contains($0) && filter.contains($0, now: now) }.sorted { a, b in
             if a.needsMe != b.needsMe { return a.needsMe }
             let ra = a.status.flatMap { statusOrder.firstIndex(of: $0) } ?? Int.max
             let rb = b.status.flatMap { statusOrder.firstIndex(of: $0) } ?? Int.max
@@ -60,8 +95,11 @@ extension Snapshot {
         }
     }
 
-    public func count(in tab: Tab) -> Int {
-        tab == .auto ? autoActions.count : prs.filter(tab.contains).count
+    /// The auto tab is a history and is not filtered by time, like the TUI.
+    public func count(in tab: Tab, filter: TimeFilter = .all, now: Date = Date()) -> Int {
+        tab == .auto
+            ? autoActions.count
+            : prs.filter { tab.contains($0) && filter.contains($0, now: now) }.count
     }
 }
 
