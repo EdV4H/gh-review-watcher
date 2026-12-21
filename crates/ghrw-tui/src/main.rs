@@ -198,6 +198,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
                             }
                         }
                         KeyCode::Tab => app.toggle_filter(),
+                        KeyCode::Char('s') => app.toggle_summary_only(),
                         KeyCode::Char('1') => app.set_tab(Tab::Today),
                         KeyCode::Char('2') => app.set_tab(Tab::Review),
                         KeyCode::Char('3') => app.set_tab(Tab::Mine),

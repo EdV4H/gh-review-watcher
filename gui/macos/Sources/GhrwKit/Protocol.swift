@@ -133,9 +133,10 @@ public struct Verdict: Codable, Hashable {
         return .note
     }
 
-    /// A finished review there is something to show for.
+    /// Claude finished a review (done, or done and then skipped), so there
+    /// is a summary to read. Like `Verdict::has_summary` in ghrw-core.
     public var hasSummary: Bool {
-        state == "done" && (summary != nil || !findings.isEmpty || must + want + nit > 0)
+        state == "done" || state == "skipped"
     }
 }
 

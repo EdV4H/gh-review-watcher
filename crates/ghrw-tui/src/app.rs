@@ -174,6 +174,8 @@ pub struct App {
     pub should_quit: bool,
     pub refreshing: bool,
     pub filter: Filter,
+    /// Only PRs Claude has written a summary for (key `s`).
+    pub summary_only: bool,
     pub tab: Tab,
     /// Manual action popup menu state.
     pub action_names: Vec<String>,
@@ -196,6 +198,7 @@ impl App {
             should_quit: false,
             refreshing: false,
             filter: Filter::All,
+            summary_only: false,
             tab: Tab::Today,
             action_names: Vec::new(),
             show_action_menu: false,
@@ -246,6 +249,12 @@ impl App {
         self.refreshing = false;
     }
 
+    /// The time filter and the summary filter.
+    fn passes_filters(&self, pr: &PullRequest) -> bool {
+        self.in_time_window(pr)
+            && (!self.summary_only || pr.verdict.as_ref().is_some_and(|v| v.has_summary()))
+    }
+
     fn in_time_window(&self, pr: &PullRequest) -> bool {
         let max_hours = match self.filter {
             Filter::All => return true,
@@ -265,7 +274,7 @@ impl App {
         }
         self.prs
             .iter()
-            .filter(|pr| tab.contains(pr) && self.in_time_window(pr))
+            .filter(|pr| tab.contains(pr) && self.passes_filters(pr))
             .count()
     }
 
@@ -275,7 +284,7 @@ impl App {
         let mut rows: Vec<&PullRequest> = self
             .prs
             .iter()
-            .filter(|pr| self.tab.contains(pr) && self.in_time_window(pr))
+            .filter(|pr| self.tab.contains(pr) && self.passes_filters(pr))
             .collect();
         rows.sort_by_key(|pr| {
             (
@@ -341,6 +350,20 @@ impl App {
         self.filter = self.filter.next();
         self.selected = 0;
     }
+
+    pub fn toggle_summary_only(&mut self) {
+        self.summary_only = !self.summary_only;
+        self.selected = 0;
+    }
+
+    /// `All`, or `All + まとめあり`, for the status bar.
+    pub fn filter_label(&self) -> String {
+        if self.summary_only {
+            format!("{} + まとめあり", self.filter.label())
+        } else {
+            self.filter.label().to_string()
+        }
+    }
 }
 
 #[cfg(test)]
@@ -394,6 +417,39 @@ mod tests {
         app.set_tab(Tab::Mine);
         assert_eq!(numbers(&app), vec![3, 4]);
         assert_eq!(app.count_in(Tab::Today), 3);
+    }
+
+    #[test]
+    fn summary_only_keeps_prs_with_a_finished_review() {
+        use ghrw_core::verdict::{Verdict, VerdictState};
+        let with = |n: u64, state: Option<VerdictState>| {
+            let mut p = pr(
+                n,
+                PrKind::Review,
+                Some(Status::Decide),
+                "2026-12-20T01:00:00Z",
+            );
+            p.verdict = state.map(|state| Verdict {
+                state,
+                ..Verdict::default()
+            });
+            p
+        };
+        let mut app = App::new();
+        app.update_prs(vec![
+            with(1, Some(VerdictState::Done)),
+            with(2, Some(VerdictState::Reviewing)),
+            with(3, None),
+            with(4, Some(VerdictState::Skipped)),
+        ]);
+        app.set_tab(Tab::Review);
+        assert_eq!(app.count_in(Tab::Review), 4);
+        app.toggle_summary_only();
+        assert_eq!(numbers(&app), vec![1, 4]);
+        assert_eq!(app.count_in(Tab::Review), 2);
+        assert_eq!(app.filter_label(), "All + まとめあり");
+        app.toggle_summary_only();
+        assert_eq!(app.count_in(Tab::Review), 4);
     }
 
     #[test]
