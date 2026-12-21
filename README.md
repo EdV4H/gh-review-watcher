@@ -86,6 +86,7 @@ command = "printf %s {url} | pbcopy"
 | レビュー | `decide` | 要判断 | 新着・再レビューのうち、今の head に対する Claude の判定が届いている |
 | レビュー | `waiting_author` | 作者待ち | 自分の最新レビューがコメント・変更依頼で、その後 push が無い |
 | レビュー | `approved` | Approve 済み | 自分の最新レビューが Approve で、その後 push が無い |
+| レビュー | `skipped` | 見送り | 新着・再レビューのうち、今の head の判定ファイルが `"state": "skipped"`（まとめを見て「見送り」にした）。次の push で元に戻る |
 | 自分 | `draft` | 下書き | draft |
 | 自分 | `action` | 要対応 | 今の head への変更依頼があるか、未解決スレッドの最後が他人 |
 | 自分 | `ci_failed` | CI 失敗 | 最新 commit のチェックが FAILURE / ERROR |
@@ -93,7 +94,7 @@ command = "printf %s {url} | pbcopy"
 | 自分 | `ready` | マージ待ち | Approve 済みでチェックも通っている（チェックが無い場合も含む） |
 | 自分 | `waiting_review` | レビュー待ち | 上のどれでもない |
 
-アサインだけの PR には状態がありません。`auto` / `reviewing` / `decide` は、新着・再レビューをこの順で細かくしたものです。「今やること」タブには新着・再レビュー・要判断・要対応・CI 失敗・コンフリクトが出ます。
+アサインだけの PR には状態がありません。`skipped` / `auto` / `reviewing` / `decide` は、新着・再レビューをこの順で細かくしたものです。「今やること」タブには新着・再レビュー・要判断・要対応・CI 失敗・コンフリクトが出ます。
 
 ### 自動化ルール（rules.toml）
 
@@ -140,18 +141,29 @@ command = "auto-review '{repo}' '{number}' '{policy}' '{rule}' >> /tmp/gh-review
 gh-review-watcher record-action <owner/repo> <number> <action> [--policy P] [--rule R] [--sha SHA] [--note TEXT]
 ```
 
+### PR まとめ → 判定
+
+方針が `ask` の依頼（自分で判断するもの）は、Claude にまとめだけ作らせて、メニューバーアプリで読んでからボタンで判定できます。[examples/config.toml](examples/config.toml) の設定です。
+
+1. **まとめを作る**: `auto-review <repo> <番号> report` は、上の自動レビューと同じく読み取り専用で Claude にレビューさせ、判定ファイルとコメント本文（`reviews/<key>.md`）を書きます。GitHub には何も書きません。終わると状態が「要判断」になります。例では手動の `[[actions]]`「まとめを作る」で走らせます（`on_new_pr` で自動にする例もコメントで入っています）。
+2. **読む**: アプリで行の「まとめ」ボタンか `Space` でまとめを開きます。要約、must / want / nit の指摘（ファイル:行のリンクはレビューした commit 固定）、判定ボタンが出ます。
+3. **判定**: ボタンは `submit-review <repo> <番号> <approve|approve_comment|comment|skip>` を呼びます。送るのはレビュー 1 件で、まとめた commit に固定します。まとめの後に push されていたら送らずに止まります。`skip`（見送り）は何も送らず、その head の間は「今やること」から外します。
+
+判定ボタンは `[[actions]]` で、PR ごとに出るかは `when` で決まります（daemon が PR ごとに計算してアプリに渡します）。例では `status = "decide"` にしているので、まとめがその head のものの間だけ出ます。`recommend = ["approve"]` のように書いておくと、判定ファイルの `recommend` がそれに当たるボタンが色付きになります。`report` のときの `recommend` は、must があれば `comment`、指摘があれば `approve_comment`、無ければ `approve` です。
+
 ### Claude の判定ファイル
 
 レビューのフックが `~/.local/state/gh-review-watcher/reviews/<owner>-<repo>-<番号>.json` を書くと、一覧の状態と Verdict 列に反映されます。
 
 ```json
 {"state": "done", "reviewed_sha": "<head の SHA>", "must": 1, "want": 2, "nit": 0,
- "recommend": "comment", "report": "https://..."}
+ "recommend": "comment", "report": "https://...", "summary": "総括 1〜2 文"}
 ```
 
 - 始めに `"state": "reviewing"` で書いておくと「レビュー中」、終わったら `"done"`（省略時も done）で「要判断」になります。
 - `reviewed_sha` が今の head と違う判定は古いものとして扱い、要判断にはしません。
-- `must` / `want` / `nit` は件数でも、指摘の配列でもかまいません。
+- `must` / `want` / `nit` は件数でも、指摘の配列でもかまいません。配列の要素は `{"severity", "title", "path", "line_start", "line_end", "problem", "impact", "suggestion"}` で、アプリのまとめ画面に出ます。
+- `"state": "skipped"` は「見送り」です（`submit-review ... skip` が書きます）。
 
 ### フックの種類
 
@@ -231,9 +243,10 @@ plist には今の `PATH` を書き込むので、`gh` や `claude` が見える
 `gui/macos` に、daemon につなぐ SwiftUI のメニューバーアプリがあります（macOS 13 以降）。daemon が動いていることが前提です。
 
 - メニューバーに「今やること」の件数が出ます。開くと TUI と同じ 4 タブ（今やること / レビュー依頼 / 自分の PR / 自動）で、自分の番の PR が上に来ます。
-- 行のクリック（または Enter）で、`[on_select]` があれば daemon 側でそれを実行し、無ければブラウザで PR を開きます（TUI の Enter と同じ）。右クリックで「ブラウザで開く」、`[[actions]]` の実行、ルールの追加（この作者 / このリポジトリ / このラベル → 方針。見直し日は 30 日後）ができます。
+- 行のクリック（または Enter）で、`[on_select]` があれば daemon 側でそれを実行し、無ければブラウザで PR を開きます（TUI の Enter と同じ）。右クリックで「ブラウザで開く」、「まとめを見る」、その PR に出せる `[[actions]]` の実行、ルールの追加（この作者 / このリポジトリ / このラベル → 方針。見直し日は 30 日後）ができます。
 - 「全部 / 24h / 7d」で更新された時間で絞れます（TUI の `Tab`）。メニューバーの件数は絞りません。
 - キー操作は TUI と同じです: `j` / `k`（↑↓）で移動、`Enter` で実行、`1`〜`4` でタブ、`Tab` で時間の絞り込み、`r` で取り直し。TUI の `a` と `R` は右クリックのメニューにあります。
+- `Space` か行の「まとめ」ボタンで、その PR のまとめ（Claude の要約と指摘）を開きます。下に判定ボタンが並び、おすすめのものが色付きです。`Esc` / `Space` で一覧に戻ります（上の「PR まとめ → 判定」）。
 - どこからでも `⌃⌥P` で一覧を開閉できます（アクセシビリティの許可は要りません）。開いたらそのまま `j`/`k` や `Enter` が効きます。キーは `defaults write io.github.edv4h.gh-review-watcher.bar hotkey "cmd+shift+p"` のように変えられます（`cmd` `ctrl` `opt` `shift` と英字・数字・`space`。修飾キーが 1 つは必要）。変えたらアプリを起動し直してください。ほかのアプリが使っているキーなら、一覧の下にそう出ます。
 - 新しいレビュー依頼、自分の番になった状態変化、自動で進めたものを macOS の通知で知らせます。通知をクリックすると PR を開きます。
 - daemon が止まっていれば「daemon が動いていません」と出し、3 秒ごとにつなぎ直します。

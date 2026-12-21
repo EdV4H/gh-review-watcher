@@ -8,8 +8,11 @@
 //! ```
 //!
 //! `state` is `reviewing` while the review runs (write it first, so the list
-//! shows "レビュー中") and `done` when finished; it defaults to `done`.
-//! `must` / `want` / `nit` may be counts or arrays of findings.
+//! shows "レビュー中"), `done` when finished, and `skipped` when the viewer
+//! decided to let this head go (見送り); it defaults to `done`.
+//! `must` / `want` / `nit` may be counts or arrays of findings. Findings with
+//! the fields of [`Finding`] are kept for clients to show; `summary` is the
+//! one or two sentence overview.
 
 use crate::github::PullRequest;
 use serde::Deserialize;
@@ -21,6 +24,40 @@ pub enum VerdictState {
     Reviewing,
     #[default]
     Done,
+    /// The viewer decided not to act on this head (見送り).
+    Skipped,
+}
+
+impl VerdictState {
+    pub fn id(&self) -> &'static str {
+        match self {
+            VerdictState::Reviewing => "reviewing",
+            VerdictState::Done => "done",
+            VerdictState::Skipped => "skipped",
+        }
+    }
+}
+
+/// One review finding, as `auto-review.sh` writes it.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Hash, Deserialize)]
+pub struct Finding {
+    /// `must`, `want` or `nit`.
+    #[serde(default)]
+    pub severity: String,
+    #[serde(default)]
+    pub title: String,
+    #[serde(default)]
+    pub path: String,
+    #[serde(default)]
+    pub line_start: u32,
+    #[serde(default)]
+    pub line_end: Option<u32>,
+    #[serde(default)]
+    pub problem: String,
+    #[serde(default)]
+    pub impact: String,
+    #[serde(default)]
+    pub suggestion: String,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, Hash)]
@@ -32,6 +69,10 @@ pub struct Verdict {
     pub nit: u32,
     pub recommend: Option<String>,
     pub report: Option<String>,
+    /// Overview of the review, one or two sentences.
+    pub summary: Option<String>,
+    /// must, then want, then nit.
+    pub findings: Vec<Finding>,
 }
 
 impl Verdict {
@@ -39,7 +80,9 @@ impl Verdict {
     pub fn summary(&self) -> String {
         match self.state {
             VerdictState::Reviewing => "…".to_string(),
-            VerdictState::Done => format!("M{} W{} N{}", self.must, self.want, self.nit),
+            VerdictState::Done | VerdictState::Skipped => {
+                format!("M{} W{} N{}", self.must, self.want, self.nit)
+            }
         }
     }
 
@@ -56,11 +99,27 @@ enum CountOrList {
 }
 
 impl CountOrList {
-    fn count(self) -> u32 {
+    fn count(&self) -> u32 {
         match self {
-            CountOrList::Count(n) => n,
+            CountOrList::Count(n) => *n,
             CountOrList::List(v) => v.len() as u32,
         }
+    }
+
+    /// The items that read as findings, tagged with `severity`.
+    fn findings(&self, severity: &str) -> Vec<Finding> {
+        let CountOrList::List(items) = self else {
+            return Vec::new();
+        };
+        items
+            .iter()
+            .filter_map(|v| serde_json::from_value::<Finding>(v.clone()).ok())
+            .filter(|f| !f.title.is_empty() || !f.problem.is_empty())
+            .map(|mut f| {
+                f.severity = severity.to_string();
+                f
+            })
+            .collect()
     }
 }
 
@@ -75,19 +134,28 @@ struct RawVerdict {
     nit: Option<CountOrList>,
     recommend: Option<String>,
     report: Option<String>,
+    summary: Option<String>,
 }
 
 pub fn parse(json: &str) -> Result<Verdict, String> {
     let r: RawVerdict = serde_json::from_str(json).map_err(|e| e.to_string())?;
-    let n = |c: Option<CountOrList>| c.map(CountOrList::count).unwrap_or(0);
+    let n = |c: &Option<CountOrList>| c.as_ref().map(CountOrList::count).unwrap_or(0);
+    let mut findings = Vec::new();
+    for (list, severity) in [(&r.must, "must"), (&r.want, "want"), (&r.nit, "nit")] {
+        if let Some(list) = list {
+            findings.extend(list.findings(severity));
+        }
+    }
     Ok(Verdict {
         state: r.state,
         reviewed_sha: r.reviewed_sha,
-        must: n(r.must),
-        want: n(r.want),
-        nit: n(r.nit),
+        must: n(&r.must),
+        want: n(&r.want),
+        nit: n(&r.nit),
         recommend: r.recommend,
         report: r.report,
+        summary: r.summary,
+        findings,
     })
 }
 
@@ -127,6 +195,25 @@ mod tests {
         assert_eq!(v.state, VerdictState::Done);
         assert!(v.is_for("abc") && !v.is_for("def"));
         assert_eq!(v.summary(), "M1 W2 N0");
+    }
+
+    #[test]
+    fn keeps_findings_and_summary() {
+        let v = parse(
+            r#"{"state":"skipped","reviewed_sha":"abc","summary":"要修正 1 件です。",
+                "must":[{"severity":"must","title":"t","path":"a.rs","line_start":3,
+                         "problem":"p","impact":"i","suggestion":"s"}],
+                "want":[{"title":"w","path":"b.rs","line_start":1,"line_end":4}],
+                "nit":2}"#,
+        )
+        .unwrap();
+        assert_eq!(v.state, VerdictState::Skipped);
+        assert_eq!(v.summary.as_deref(), Some("要修正 1 件です。"));
+        assert_eq!((v.must, v.want, v.nit), (1, 1, 2));
+        assert_eq!(v.findings.len(), 2);
+        assert_eq!(v.findings[0].path, "a.rs");
+        assert_eq!(v.findings[1].severity, "want");
+        assert_eq!(v.findings[1].line_end, Some(4));
     }
 
     #[test]

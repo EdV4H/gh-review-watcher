@@ -427,6 +427,7 @@ mod tests {
                 name: "p".into(),
                 command: "true".into(),
                 when: None,
+                recommend: Vec::new(),
             }],
             ..Config::default()
         }

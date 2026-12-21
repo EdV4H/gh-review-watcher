@@ -302,7 +302,7 @@ fn status_style(st: Status) -> Style {
         Status::Ready | Status::Approved => style.fg(Color::Green),
         Status::Reviewing | Status::Auto => style.fg(Color::Cyan),
         Status::WaitingAuthor | Status::WaitingReview => style.fg(Color::Gray),
-        Status::Draft => style.fg(Color::DarkGray),
+        Status::Draft | Status::Skipped => style.fg(Color::DarkGray),
     }
 }
 

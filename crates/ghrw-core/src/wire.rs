@@ -4,7 +4,7 @@ use crate::github::{AuthorInfo, LabelInfo, PrDetail, PrKind, PullRequest, RepoIn
 use crate::rules::{Policy, RuleMatch, RuleTarget};
 use crate::status::Status;
 use crate::store::AutoAction;
-use crate::verdict::{Verdict, VerdictState};
+use crate::verdict::{Finding, Verdict, VerdictState};
 use ghrw_proto as proto;
 
 pub fn pr_to_wire(pr: &PullRequest) -> proto::Pr {
@@ -31,18 +31,44 @@ pub fn pr_to_wire(pr: &PullRequest) -> proto::Pr {
             expired: r.expired,
         }),
         verdict: pr.verdict.as_ref().map(|v| proto::Verdict {
-            state: match v.state {
-                VerdictState::Reviewing => "reviewing",
-                VerdictState::Done => "done",
-            }
-            .to_string(),
+            state: v.state.id().to_string(),
             reviewed_sha: v.reviewed_sha.clone(),
             must: v.must,
             want: v.want,
             nit: v.nit,
             recommend: v.recommend.clone(),
             report: v.report.clone(),
+            summary: v.summary.clone(),
+            findings: v.findings.iter().map(finding_to_wire).collect(),
         }),
+        actions: Vec::new(),
+        recommended_action: None,
+    }
+}
+
+fn finding_to_wire(f: &Finding) -> proto::Finding {
+    proto::Finding {
+        severity: f.severity.clone(),
+        title: f.title.clone(),
+        path: f.path.clone(),
+        line_start: f.line_start,
+        line_end: f.line_end,
+        problem: f.problem.clone(),
+        impact: f.impact.clone(),
+        suggestion: f.suggestion.clone(),
+    }
+}
+
+fn finding_from_wire(f: &proto::Finding) -> Finding {
+    Finding {
+        severity: f.severity.clone(),
+        title: f.title.clone(),
+        path: f.path.clone(),
+        line_start: f.line_start,
+        line_end: f.line_end,
+        problem: f.problem.clone(),
+        impact: f.impact.clone(),
+        suggestion: f.suggestion.clone(),
     }
 }
 
@@ -87,10 +113,10 @@ pub fn pr_from_wire(p: &proto::Pr) -> PullRequest {
             expired: r.expired,
         }),
         verdict: p.verdict.as_ref().map(|v| Verdict {
-            state: if v.state == "reviewing" {
-                VerdictState::Reviewing
-            } else {
-                VerdictState::Done
+            state: match v.state.as_str() {
+                "reviewing" => VerdictState::Reviewing,
+                "skipped" => VerdictState::Skipped,
+                _ => VerdictState::Done,
             },
             reviewed_sha: v.reviewed_sha.clone(),
             must: v.must,
@@ -98,6 +124,8 @@ pub fn pr_from_wire(p: &proto::Pr) -> PullRequest {
             nit: v.nit,
             recommend: v.recommend.clone(),
             report: v.report.clone(),
+            summary: v.summary.clone(),
+            findings: v.findings.iter().map(finding_from_wire).collect(),
         }),
         detail: PrDetail {
             head_sha: p.head_sha.clone(),

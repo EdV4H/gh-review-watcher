@@ -39,11 +39,20 @@ final class ProtocolTests: XCTestCase {
         XCTAssertEqual(full.rule, RuleRef(id: "author-alice", guard_: false, expired: true))
         XCTAssertEqual(full.verdict?.must, 1)
         XCTAssertEqual(full.verdict?.recommend, "request_changes")
+        XCTAssertEqual(full.verdict?.summary, "要修正 1 件です。")
+        XCTAssertEqual(full.verdict?.findings, [Finding(
+            severity: "must", title: "Null check", path: "src/a.rs", lineStart: 10, lineEnd: 12,
+            problem: "p", impact: "i", suggestion: "s")])
+        XCTAssertEqual(full.actions, ["Approve", "まとめコメント"])
+        XCTAssertEqual(full.recommendedAction, "まとめコメント")
+        XCTAssertFalse(full.summaryIsStale)
         let assigned = snap.prs[1]
         XCTAssertEqual(assigned.kind, "assigned")
         XCTAssertNil(assigned.status)
         XCTAssertNil(assigned.rule)
         XCTAssertNil(assigned.verdict)
+        XCTAssertEqual(assigned.actions, [])
+        XCTAssertNil(assigned.recommendedAction)
         XCTAssertEqual(assigned.title, "日本語のタイトル")
         XCTAssertEqual(snap.autoActions.first?.action, "approve")
         XCTAssertEqual(snap.actions, ["Open in browser"])
@@ -95,5 +104,45 @@ final class ProtocolTests: XCTestCase {
         let lines = buf.append(Data("1}\n\n{\"b\":2}\n{\"c\"".utf8))
         XCTAssertEqual(lines.map { String(decoding: $0, as: UTF8.self) }, [#"{"a":1}"#, #"{"b":2}"#])
         XCTAssertEqual(buf.append(Data(":3}\n".utf8)).count, 1)
+    }
+
+    func testOlderDaemonsWithoutSummariesStillDecode() throws {
+        let line = #"{"type":"snapshot","prs":[{"repo":"a/b","number":1,"title":"t","author":"x","url":"u","updated_at":"","labels":[],"kind":"review","status":"decide","status_label":null,"needs_me":true,"review_requested":true,"assigned":false,"head_sha":"s","policy":null,"policy_label":null,"rule":null,"verdict":{"state":"done","reviewed_sha":"s","must":0,"want":1,"nit":0,"recommend":null,"report":null}}],"warnings":[],"auto_actions":[],"polled_at":"","actions":[]}"#
+        guard case .snapshot(let snap) = try ServerMsg.decode(line: Data(line.utf8)) else {
+            return XCTFail("not a snapshot")
+        }
+        XCTAssertEqual(snap.prs[0].actions, [])
+        XCTAssertNil(snap.prs[0].recommendedAction)
+        XCTAssertNil(snap.prs[0].verdict?.summary)
+        XCTAssertEqual(snap.prs[0].verdict?.findings, [])
+        XCTAssertEqual(snap.prs[0].verdict?.hasSummary, true)
+    }
+
+    func testFindingLinksPointAtTheReviewedCommit() {
+        let f = Finding(severity: "want", title: "t", path: "src/a.rs", lineStart: 10, lineEnd: 12)
+        XCTAssertEqual(f.permalink(repo: "acme/api", sha: "abc")?.absoluteString,
+                       "https://github.com/acme/api/blob/abc/src/a.rs#L10-L12")
+        XCTAssertEqual(f.location, "src/a.rs:10-12")
+        let one = Finding(severity: "nit", path: "b.rs", lineStart: 3)
+        XCTAssertEqual(one.permalink(repo: "acme/api", sha: "abc")?.absoluteString,
+                       "https://github.com/acme/api/blob/abc/b.rs#L3")
+        XCTAssertEqual(one.location, "b.rs:3")
+        XCTAssertNil(Finding(severity: "nit").permalink(repo: "acme/api", sha: "abc"))
+    }
+
+    func testToneFollowsTheWorstFinding() {
+        XCTAssertEqual(Verdict(state: "done", must: 1, want: 3).tone, .caution)
+        XCTAssertEqual(Verdict(state: "done", want: 1, nit: 2).tone, .warning)
+        XCTAssertEqual(Verdict(state: "done", nit: 2).tone, .note)
+        XCTAssertFalse(Verdict(state: "reviewing").hasSummary)
+        XCTAssertTrue(Verdict(state: "done", summary: "ok").hasSummary)
+    }
+
+    func testSummaryIsStaleAfterAPush() {
+        var pr = Pr(repo: "a/b", number: 1, headSha: "new",
+                    verdict: Verdict(state: "done", reviewedSha: "old"))
+        XCTAssertTrue(pr.summaryIsStale)
+        pr.headSha = "old"
+        XCTAssertFalse(pr.summaryIsStale)
     }
 }

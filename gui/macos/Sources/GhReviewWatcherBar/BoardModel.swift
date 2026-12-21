@@ -30,6 +30,8 @@ final class BoardModel: ObservableObject {
     @Published var hotkeyHint: String?
     /// A refresh was asked for and its snapshot has not come yet.
     @Published private(set) var refreshing = false
+    /// The PR whose summary is open (Space or the まとめ chip), by `Pr.id`.
+    @Published private(set) var summaryID: String?
 
     private var connection: DaemonConnection?
     private var retry: Task<Void, Never>?
@@ -53,6 +55,26 @@ final class BoardModel: ObservableObject {
         let n = tab == .auto ? snapshot.autoActions.count : rows.count
         guard n > 0 else { return }
         selected = min(max(selected + delta, 0), n - 1)
+    }
+
+    /// The PR whose summary is open, as in the latest snapshot.
+    var summaryPr: Pr? {
+        guard let id = summaryID else { return nil }
+        return snapshot.prs.first { $0.id == id }
+    }
+
+    func openSummary(_ pr: Pr) {
+        summaryID = pr.id
+    }
+
+    /// Space on the highlighted row.
+    func openSummaryForSelected() {
+        guard tab != .auto, rows.indices.contains(selected) else { return }
+        openSummary(rows[selected])
+    }
+
+    func closeSummary() {
+        summaryID = nil
     }
 
     /// Enter on the highlighted row.
@@ -108,6 +130,8 @@ final class BoardModel: ObservableObject {
             }
         case .snapshot(let snap):
             snapshot = snap
+            // The PR left the lists (merged, closed): back to the list.
+            if summaryID != nil && summaryPr == nil { summaryID = nil }
             pollError = nil
             refreshing = false
             let n = tab == .auto ? snap.autoActions.count : rows.count
@@ -148,5 +172,9 @@ final class BoardModel: ObservableObject {
 
     func open(_ url: String) {
         if let u = URL(string: url) { NSWorkspace.shared.open(u) }
+    }
+
+    func open(_ url: URL) {
+        NSWorkspace.shared.open(url)
     }
 }

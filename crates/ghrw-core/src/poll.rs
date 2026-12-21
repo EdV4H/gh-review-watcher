@@ -250,6 +250,7 @@ mod tests {
             name: name.to_string(),
             command: format!("echo {name} {{number}}"),
             when: None,
+            recommend: Vec::new(),
         }
     }
 

@@ -7,11 +7,12 @@
 
 use chrono::{NaiveDate, Utc};
 use ghrw_core::action;
-use ghrw_core::config::Config;
+use ghrw_core::config::{ActionCommand, Config};
 use ghrw_core::github::PullRequest;
 use ghrw_core::log::log;
 use ghrw_core::rules::{self, Policy};
 use ghrw_core::store;
+use ghrw_core::verdict::VerdictState;
 use ghrw_core::watcher::{self, Snapshot, WatcherEvent};
 use ghrw_core::wire;
 use ghrw_proto::{self as proto, ClientMsg, ServerMsg};
@@ -141,9 +142,38 @@ fn on_watcher_event(
     }
 }
 
+/// The first usable action standing for what the verdict on the current head
+/// recommends.
+fn recommended(pr: &PullRequest, usable: &[&ActionCommand]) -> Option<String> {
+    let v = pr.verdict.as_ref()?;
+    if v.state != VerdictState::Done || !v.is_for(&pr.detail.head_sha) {
+        return None;
+    }
+    let rec = v.recommend.as_deref()?;
+    usable
+        .iter()
+        .find(|a| a.recommend.iter().any(|r| r == rec))
+        .map(|a| a.name.clone())
+}
+
 fn snapshot_msg(snap: &Snapshot, config: &Config) -> ServerMsg {
     ServerMsg::Snapshot {
-        prs: snap.prs.iter().map(wire::pr_to_wire).collect(),
+        prs: snap
+            .prs
+            .iter()
+            .map(|pr| {
+                let mut w = wire::pr_to_wire(pr);
+                // Buttons for this PR: the actions whose `when` matches it.
+                let usable: Vec<_> = config
+                    .actions
+                    .iter()
+                    .filter(|a| a.matches(pr, None))
+                    .collect();
+                w.recommended_action = recommended(pr, &usable);
+                w.actions = usable.iter().map(|a| a.name.clone()).collect();
+                w
+            })
+            .collect(),
         warnings: snap.warnings.clone(),
         auto_actions: snap.auto_actions.iter().map(wire::action_to_wire).collect(),
         polled_at: Utc::now().to_rfc3339(),

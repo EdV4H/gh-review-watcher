@@ -24,8 +24,59 @@ public struct RuleRef: Codable, Hashable {
     }
 }
 
+/// One review finding; lines are in the PR's head at `reviewed_sha`.
+public struct Finding: Codable, Hashable {
+    /// `must`, `want` or `nit`.
+    public var severity: String
+    public var title: String
+    public var path: String
+    public var lineStart: UInt32
+    public var lineEnd: UInt32?
+    public var problem: String
+    public var impact: String
+    public var suggestion: String
+
+    public init(severity: String, title: String = "", path: String = "",
+                lineStart: UInt32 = 0, lineEnd: UInt32? = nil, problem: String = "",
+                impact: String = "", suggestion: String = "") {
+        self.severity = severity
+        self.title = title
+        self.path = path
+        self.lineStart = lineStart
+        self.lineEnd = lineEnd
+        self.problem = problem
+        self.impact = impact
+        self.suggestion = suggestion
+    }
+
+    enum CodingKeys: String, CodingKey {
+        case severity, title, path
+        case lineStart = "line_start"
+        case lineEnd = "line_end"
+        case problem, impact, suggestion
+    }
+
+    /// `path#L10-L12` at `sha` in `repo`, for the browser.
+    public func permalink(repo: String, sha: String) -> URL? {
+        guard !path.isEmpty, !sha.isEmpty else { return nil }
+        var s = "https://github.com/\(repo)/blob/\(sha)/\(path)"
+        if lineStart > 0 {
+            s += "#L\(lineStart)"
+            if let end = lineEnd, end > lineStart { s += "-L\(end)" }
+        }
+        return URL(string: s)
+    }
+
+    /// `src/a.rs:10-12`.
+    public var location: String {
+        guard lineStart > 0 else { return path }
+        if let end = lineEnd, end > lineStart { return "\(path):\(lineStart)-\(end)" }
+        return "\(path):\(lineStart)"
+    }
+}
+
 public struct Verdict: Codable, Hashable {
-    /// `reviewing` or `done`.
+    /// `reviewing`, `done` or `skipped`.
     public var state: String
     public var reviewedSha: String
     public var must: UInt32
@@ -33,11 +84,58 @@ public struct Verdict: Codable, Hashable {
     public var nit: UInt32
     public var recommend: String?
     public var report: String?
+    /// Overview of the review, one or two sentences.
+    public var summary: String?
+    /// must, then want, then nit.
+    public var findings: [Finding]
+
+    public init(state: String, reviewedSha: String = "", must: UInt32 = 0, want: UInt32 = 0,
+                nit: UInt32 = 0, recommend: String? = nil, report: String? = nil,
+                summary: String? = nil, findings: [Finding] = []) {
+        self.state = state
+        self.reviewedSha = reviewedSha
+        self.must = must
+        self.want = want
+        self.nit = nit
+        self.recommend = recommend
+        self.report = report
+        self.summary = summary
+        self.findings = findings
+    }
 
     enum CodingKeys: String, CodingKey {
         case state
         case reviewedSha = "reviewed_sha"
-        case must, want, nit, recommend, report
+        case must, want, nit, recommend, report, summary, findings
+    }
+
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        state = try c.decode(String.self, forKey: .state)
+        reviewedSha = try c.decode(String.self, forKey: .reviewedSha)
+        must = try c.decode(UInt32.self, forKey: .must)
+        want = try c.decode(UInt32.self, forKey: .want)
+        nit = try c.decode(UInt32.self, forKey: .nit)
+        recommend = try c.decodeIfPresent(String.self, forKey: .recommend)
+        report = try c.decodeIfPresent(String.self, forKey: .report)
+        // Older daemons do not send these.
+        summary = try c.decodeIfPresent(String.self, forKey: .summary)
+        findings = try c.decodeIfPresent([Finding].self, forKey: .findings) ?? []
+    }
+
+    /// How the summary's alert reads, like the posted comment's
+    /// `[!CAUTION]` / `[!WARNING]` / `[!NOTE]`.
+    public enum Tone: Equatable { case caution, warning, note }
+
+    public var tone: Tone {
+        if must > 0 { return .caution }
+        if want > 0 { return .warning }
+        return .note
+    }
+
+    /// A finished review there is something to show for.
+    public var hasSummary: Bool {
+        state == "done" && (summary != nil || !findings.isEmpty || must + want + nit > 0)
     }
 }
 
@@ -63,8 +161,18 @@ public struct Pr: Codable, Hashable, Identifiable {
     public var policyLabel: String?
     public var rule: RuleRef?
     public var verdict: Verdict?
+    /// Names of the `[[actions]]` whose `when` matches this PR.
+    public var actions: [String]
+    /// The one of `actions` the verdict recommends, to highlight.
+    public var recommendedAction: String?
 
     public var id: String { "\(repo)#\(number)" }
+
+    /// The summary was made for an older head (the author pushed since).
+    public var summaryIsStale: Bool {
+        guard let v = verdict, !v.reviewedSha.isEmpty, !headSha.isEmpty else { return false }
+        return v.reviewedSha != headSha
+    }
 
     public init(
         repo: String, number: UInt64, title: String = "", author: String = "",
@@ -72,7 +180,8 @@ public struct Pr: Codable, Hashable, Identifiable {
         kind: String = "review", status: String? = nil, statusLabel: String? = nil,
         needsMe: Bool = false, reviewRequested: Bool = false, assigned: Bool = false,
         headSha: String = "", policy: String? = nil, policyLabel: String? = nil,
-        rule: RuleRef? = nil, verdict: Verdict? = nil
+        rule: RuleRef? = nil, verdict: Verdict? = nil, actions: [String] = [],
+        recommendedAction: String? = nil
     ) {
         self.repo = repo
         self.number = number
@@ -92,6 +201,8 @@ public struct Pr: Codable, Hashable, Identifiable {
         self.policyLabel = policyLabel
         self.rule = rule
         self.verdict = verdict
+        self.actions = actions
+        self.recommendedAction = recommendedAction
     }
 
     enum CodingKeys: String, CodingKey {
@@ -105,7 +216,33 @@ public struct Pr: Codable, Hashable, Identifiable {
         case headSha = "head_sha"
         case policy
         case policyLabel = "policy_label"
-        case rule, verdict
+        case rule, verdict, actions
+        case recommendedAction = "recommended_action"
+    }
+
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        repo = try c.decode(String.self, forKey: .repo)
+        number = try c.decode(UInt64.self, forKey: .number)
+        title = try c.decode(String.self, forKey: .title)
+        author = try c.decode(String.self, forKey: .author)
+        url = try c.decode(String.self, forKey: .url)
+        updatedAt = try c.decode(String.self, forKey: .updatedAt)
+        labels = try c.decode([String].self, forKey: .labels)
+        kind = try c.decode(String.self, forKey: .kind)
+        status = try c.decodeIfPresent(String.self, forKey: .status)
+        statusLabel = try c.decodeIfPresent(String.self, forKey: .statusLabel)
+        needsMe = try c.decode(Bool.self, forKey: .needsMe)
+        reviewRequested = try c.decode(Bool.self, forKey: .reviewRequested)
+        assigned = try c.decode(Bool.self, forKey: .assigned)
+        headSha = try c.decode(String.self, forKey: .headSha)
+        policy = try c.decodeIfPresent(String.self, forKey: .policy)
+        policyLabel = try c.decodeIfPresent(String.self, forKey: .policyLabel)
+        rule = try c.decodeIfPresent(RuleRef.self, forKey: .rule)
+        verdict = try c.decodeIfPresent(Verdict.self, forKey: .verdict)
+        // Older daemons do not send it.
+        actions = try c.decodeIfPresent([String].self, forKey: .actions) ?? []
+        recommendedAction = try c.decodeIfPresent(String.self, forKey: .recommendedAction)
     }
 }
 
