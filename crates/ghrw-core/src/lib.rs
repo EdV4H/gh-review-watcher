@@ -14,6 +14,7 @@ pub mod poll;
 pub mod rules;
 pub mod status;
 pub mod store;
+pub mod tools;
 pub mod verdict;
 pub mod watcher;
 pub mod wire;
