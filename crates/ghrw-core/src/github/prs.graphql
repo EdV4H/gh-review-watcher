@@ -1,28 +1,12 @@
-query Prs($requested: String!, $reviewed: String!, $mine: String!, $assigned: String!) {
+# One search per request: the four searches together were heavy enough that
+# GitHub timed out (HTTP 502). `first` shrinks when a request still times out.
+query Prs($q: String!, $first: Int!) {
   rateLimit {
     cost
     remaining
     resetAt
   }
-  requested: search(type: ISSUE, first: 50, query: $requested) {
-    issueCount
-    nodes {
-      ...Pr
-    }
-  }
-  reviewed: search(type: ISSUE, first: 50, query: $reviewed) {
-    issueCount
-    nodes {
-      ...Pr
-    }
-  }
-  mine: search(type: ISSUE, first: 50, query: $mine) {
-    issueCount
-    nodes {
-      ...Pr
-    }
-  }
-  assigned: search(type: ISSUE, first: 50, query: $assigned) {
+  search(type: ISSUE, first: $first, query: $q) {
     issueCount
     nodes {
       ...Pr

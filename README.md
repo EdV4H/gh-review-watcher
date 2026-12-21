@@ -4,7 +4,7 @@ GitHub上の自分に関係するPR（レビュー依頼・レビュー済み・
 
 ## 機能
 
-- 1 回の GraphQL 問い合わせ（`gh api graphql`）で 4 種類の PR を取得
+- GraphQL（`gh api graphql`）の 4 つの検索を並べて投げ、4 種類の PR を取得（各検索は更新が新しい順に 30 件。GitHub が時間切れ〔HTTP 502〕を返したら 15 件、8 件と減らして取り直す）
   - レビュー依頼（`review-requested:<自分>`）
   - レビュー済みで、まだ開いている他人の PR（`reviewed-by:<自分>`）
   - 自分の PR（`author:<自分>`）
