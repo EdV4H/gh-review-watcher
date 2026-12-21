@@ -164,7 +164,7 @@ gh-review-watcher record-action <owner/repo> <number> <action> [--policy P] [--r
 | `[[on_remove]]` | レビュー依頼・アサインから外れた時（マージ・クローズ・レビュー提出・依頼解除等） | 外れたPR |
 | `[[on_status_change]]` | 前回のポーリングから状態が変わった時 | 状態が変わったPR（自分の PR も含む） |
 | `[on_select]` | Enter押下時（既定の1アクション） | 選択中のPR |
-| `[[actions]]` | `a` で開くメニューから選択実行（複数可） | 選択中のPR |
+| `[[actions]]` | `a` で開くメニュー（GUI は右クリック）から選択実行（複数可）。コマンドが終わったらすぐ取り直し、10 秒後にもう一度取り直す（GitHub の検索への反映が遅れることがあるため） | 選択中のPR |
 
 ### `when` で絞る
 

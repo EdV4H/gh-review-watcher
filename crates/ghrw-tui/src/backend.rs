@@ -83,9 +83,13 @@ impl Backend {
     /// Run the `[[actions]]` entry called `name` on `pr`.
     pub fn run_action(&self, name: &str, pr: &PullRequest) {
         match self {
-            Backend::Local { config, .. } => {
+            Backend::Local { config, refresh } => {
                 if let Some(act) = config.actions.iter().find(|a| a.name == name) {
-                    action::run_command(&act.command, pr);
+                    action::run_command_then(
+                        &act.command,
+                        pr,
+                        ghrw_core::watcher::refresh_after_action(refresh.clone()),
+                    );
                 }
             }
             Backend::Remote { tx } => {
@@ -159,7 +163,7 @@ pub fn ui_event_of(msg: ServerMsg) -> Option<UiEvent> {
             Some(UiEvent::Notice(format!("daemon: {message}")))
         }
         ServerMsg::Ack { ok: true, message }
-            if message != "refreshing" && !message.starts_with("ran ") =>
+            if message != "refreshing" && !message.starts_with("started ") =>
         {
             // add_rule answers with the new rule's id.
             Some(UiEvent::Notice(format!(
@@ -268,7 +272,7 @@ mod tests {
             message: m.into(),
         };
         assert!(ui_event_of(ack(true, "refreshing")).is_none());
-        assert!(ui_event_of(ack(true, "ran 'x' on o/r#1")).is_none());
+        assert!(ui_event_of(ack(true, "started 'x' on o/r#1")).is_none());
         assert!(matches!(
             ui_event_of(ack(true, "author-a")),
             Some(UiEvent::Notice(_))

@@ -275,8 +275,12 @@ fn handle_request(msg: ClientMsg, ctx: &ClientCtx) -> ServerMsg {
             else {
                 return ack(false, format!("{repo}#{number} is not in the list"));
             };
-            action::run_command(&act.command, pr);
-            ack(true, format!("ran '{name}' on {repo}#{number}"))
+            action::run_command_then(
+                &act.command,
+                pr,
+                ghrw_core::watcher::refresh_after_action(ctx.refresh.clone()),
+            );
+            ack(true, format!("started '{name}' on {repo}#{number}"))
         }
         ClientMsg::Select { repo, number } => {
             let Some(on_select) = &ctx.config.on_select else {
@@ -291,7 +295,7 @@ fn handle_request(msg: ClientMsg, ctx: &ClientCtx) -> ServerMsg {
                 return ack(false, format!("{repo}#{number} is not in the list"));
             };
             action::run_command(&on_select.command, pr);
-            ack(true, format!("ran on_select on {repo}#{number}"))
+            ack(true, format!("started on_select on {repo}#{number}"))
         }
         ClientMsg::AddRule {
             target,

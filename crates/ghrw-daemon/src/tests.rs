@@ -205,7 +205,17 @@ async fn requests_are_acknowledged() {
         action: "noop".into(),
     })
     .await;
-    assert!(matches!(c.recv().await, ServerMsg::Ack { ok: true, .. }));
+    match c.recv().await {
+        ServerMsg::Ack { ok, message } => {
+            assert!(ok && message.starts_with("started "), "{message}")
+        }
+        other => panic!("{other:?}"),
+    }
+    // The action finishing asks for a poll.
+    timeout(Duration::from_secs(5), h.refreshes.recv())
+        .await
+        .unwrap()
+        .unwrap();
 
     c.send(&ClientMsg::RunAction {
         repo: "o/r".into(),
