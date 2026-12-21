@@ -270,15 +270,19 @@ public struct Snapshot: Codable, Equatable {
     public var actions: [String]
     /// `[on_select]` is configured, so `ClientMsg.select` does something.
     public var hasOnSelect: Bool
+    /// `[submit_review]` is configured, so `ClientMsg.submitReview` does something.
+    public var hasSubmitReview: Bool
 
     public init(prs: [Pr] = [], warnings: [String] = [], autoActions: [AutoAction] = [],
-                polledAt: String = "", actions: [String] = [], hasOnSelect: Bool = false) {
+                polledAt: String = "", actions: [String] = [], hasOnSelect: Bool = false,
+                hasSubmitReview: Bool = false) {
         self.prs = prs
         self.warnings = warnings
         self.autoActions = autoActions
         self.polledAt = polledAt
         self.actions = actions
         self.hasOnSelect = hasOnSelect
+        self.hasSubmitReview = hasSubmitReview
     }
 
     enum CodingKeys: String, CodingKey {
@@ -287,6 +291,7 @@ public struct Snapshot: Codable, Equatable {
         case polledAt = "polled_at"
         case actions
         case hasOnSelect = "has_on_select"
+        case hasSubmitReview = "has_submit_review"
     }
 
     public init(from decoder: Decoder) throws {
@@ -298,6 +303,7 @@ public struct Snapshot: Codable, Equatable {
         actions = try c.decode([String].self, forKey: .actions)
         // Older daemons do not send it.
         hasOnSelect = try c.decodeIfPresent(Bool.self, forKey: .hasOnSelect) ?? false
+        hasSubmitReview = try c.decodeIfPresent(Bool.self, forKey: .hasSubmitReview) ?? false
     }
 }
 
@@ -406,6 +412,54 @@ public enum RuleTarget: Equatable, Encodable {
     }
 }
 
+/// One inline comment; lines are in the head at the draft's `sha`.
+public struct InlineComment: Codable, Hashable {
+    public var path: String
+    public var lineStart: UInt32
+    public var lineEnd: UInt32?
+    public var body: String
+
+    public init(path: String, lineStart: UInt32, lineEnd: UInt32? = nil, body: String) {
+        self.path = path
+        self.lineStart = lineStart
+        self.lineEnd = lineEnd
+        self.body = body
+    }
+
+    enum CodingKeys: String, CodingKey {
+        case path
+        case lineStart = "line_start"
+        case lineEnd = "line_end"
+        case body
+    }
+
+    public func encode(to encoder: Encoder) throws {
+        var c = encoder.container(keyedBy: CodingKeys.self)
+        try c.encode(path, forKey: .path)
+        try c.encode(lineStart, forKey: .lineStart)
+        // Written as null rather than left out, like the Rust side.
+        try c.encode(lineEnd, forKey: .lineEnd)
+        try c.encode(body, forKey: .body)
+    }
+}
+
+/// A review put together from a summary's findings (`[submit_review]`).
+public struct ReviewDraft: Codable, Hashable {
+    /// The commit the comments' lines are in (the verdict's `reviewed_sha`).
+    public var sha: String
+    /// `COMMENT`, `REQUEST_CHANGES` or `APPROVE`.
+    public var event: String
+    public var body: String
+    public var comments: [InlineComment]
+
+    public init(sha: String, event: String, body: String, comments: [InlineComment]) {
+        self.sha = sha
+        self.event = event
+        self.body = body
+        self.comments = comments
+    }
+}
+
 /// Client → daemon.
 public enum ClientMsg: Equatable, Encodable {
     /// Poll now.
@@ -416,9 +470,11 @@ public enum ClientMsg: Equatable, Encodable {
     case select(repo: String, number: UInt64)
     /// Append a rule to rules.toml. `reviewBy` is `YYYY-MM-DD`.
     case addRule(target: RuleTarget, policy: String, reviewBy: String?)
+    /// Send one review with inline comments through `[submit_review]`.
+    case submitReview(repo: String, number: UInt64, review: ReviewDraft)
 
     enum CodingKeys: String, CodingKey {
-        case type, repo, number, action, target, policy
+        case type, repo, number, action, target, policy, review
         case reviewBy = "review_by"
     }
 
@@ -442,6 +498,11 @@ public enum ClientMsg: Equatable, Encodable {
             try c.encode(policy, forKey: .policy)
             // Written as null rather than left out, like the Rust side.
             try c.encode(reviewBy, forKey: .reviewBy)
+        case let .submitReview(repo, number, review):
+            try c.encode("submit_review", forKey: .type)
+            try c.encode(repo, forKey: .repo)
+            try c.encode(number, forKey: .number)
+            try c.encode(review, forKey: .review)
         }
     }
 

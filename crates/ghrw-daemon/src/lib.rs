@@ -142,6 +142,30 @@ fn on_watcher_event(
     }
 }
 
+/// Reject drafts the command could only fail on.
+fn check_review(r: &proto::ReviewDraft) -> Result<(), String> {
+    if !proto::REVIEW_EVENTS.contains(&r.event.as_str()) {
+        return Err(format!("unknown review event '{}'", r.event));
+    }
+    if r.sha.is_empty() {
+        return Err("the review has no commit".to_string());
+    }
+    if r.comments.is_empty() && r.body.trim().is_empty() && r.event != "APPROVE" {
+        return Err("nothing to send".to_string());
+    }
+    if let Some(c) = r
+        .comments
+        .iter()
+        .find(|c| c.path.is_empty() || c.line_start == 0 || c.body.trim().is_empty())
+    {
+        return Err(format!(
+            "comment on '{}' needs a path, a line and a body",
+            c.path
+        ));
+    }
+    Ok(())
+}
+
 /// The first usable action standing for what the verdict on the current head
 /// recommends.
 fn recommended(pr: &PullRequest, usable: &[&ActionCommand]) -> Option<String> {
@@ -179,6 +203,7 @@ fn snapshot_msg(snap: &Snapshot, config: &Config) -> ServerMsg {
         polled_at: Utc::now().to_rfc3339(),
         actions: config.actions.iter().map(|a| a.name.clone()).collect(),
         has_on_select: config.on_select.is_some(),
+        has_submit_review: config.submit_review.is_some(),
     }
 }
 
@@ -326,6 +351,41 @@ fn handle_request(msg: ClientMsg, ctx: &ClientCtx) -> ServerMsg {
             };
             action::run_command(&on_select.command, pr);
             ack(true, format!("started on_select on {repo}#{number}"))
+        }
+        ClientMsg::SubmitReview {
+            repo,
+            number,
+            review,
+        } => {
+            let Some(submit) = &ctx.config.submit_review else {
+                return ack(false, "no [submit_review] in config.toml".to_string());
+            };
+            if let Err(why) = check_review(&review) {
+                return ack(false, why);
+            }
+            let shared = ctx.shared.lock().unwrap();
+            let Some(pr) = shared
+                .prs
+                .iter()
+                .find(|p| p.repo() == repo && p.number == number)
+            else {
+                return ack(false, format!("{repo}#{number} is not in the list"));
+            };
+            let input = proto::encode(&review);
+            action::run_command_with_input_then(
+                &submit.command,
+                pr,
+                input,
+                ghrw_core::watcher::refresh_after_action(ctx.refresh.clone()),
+            );
+            ack(
+                true,
+                format!(
+                    "started submit_review ({}, {} comments) on {repo}#{number}",
+                    review.event,
+                    review.comments.len()
+                ),
+            )
         }
         ClientMsg::AddRule {
             target,

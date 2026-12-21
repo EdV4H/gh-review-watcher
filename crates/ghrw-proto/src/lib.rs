@@ -154,6 +154,10 @@ pub enum ServerMsg {
         /// something. Clients without it open the PR themselves.
         #[serde(default)]
         has_on_select: bool,
+        /// `[submit_review]` is configured, so [`ClientMsg::SubmitReview`]
+        /// does something (inline comments from a summary).
+        #[serde(default)]
+        has_submit_review: bool,
     },
     Event {
         // Boxed only to keep `ServerMsg` small; the JSON is the same.
@@ -191,7 +195,36 @@ pub enum ClientMsg {
         /// `YYYY-MM-DD`; omitted means no review date.
         review_by: Option<String>,
     },
+    /// Send one review with inline comments through `[submit_review]`.
+    SubmitReview {
+        repo: String,
+        number: u64,
+        review: ReviewDraft,
+    },
 }
+
+/// A review the viewer put together from a summary's findings.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+pub struct ReviewDraft {
+    /// The commit the comments' lines are in (the verdict's `reviewed_sha`).
+    pub sha: String,
+    /// `COMMENT`, `REQUEST_CHANGES` or `APPROVE`.
+    pub event: String,
+    pub body: String,
+    pub comments: Vec<InlineComment>,
+}
+
+/// One inline comment; lines are in the head at the draft's `sha`.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+pub struct InlineComment {
+    pub path: String,
+    pub line_start: u32,
+    pub line_end: Option<u32>,
+    pub body: String,
+}
+
+/// Review events a [`ReviewDraft`] can carry.
+pub const REVIEW_EVENTS: [&str; 3] = ["COMMENT", "REQUEST_CHANGES", "APPROVE"];
 
 /// Encode one message as a line (with the trailing newline).
 pub fn encode<T: Serialize>(msg: &T) -> String {
@@ -226,6 +259,7 @@ mod tests {
                 polled_at: "2026-12-20T00:00:00Z".into(),
                 actions: vec!["Approve".into()],
                 has_on_select: false,
+                has_submit_review: false,
             },
             ServerMsg::Event {
                 event: Box::new(Event::StatusChanged {
@@ -339,6 +373,7 @@ mod tests {
                 polled_at: "2026-12-20T09:10:11.123456789+00:00".into(),
                 actions: vec!["Open in browser".into()],
                 has_on_select: true,
+                has_submit_review: true,
             },
             ServerMsg::Event {
                 event: Box::new(Event::NewPr { pr: full.clone() }),
@@ -387,6 +422,29 @@ mod tests {
                 target: RuleTarget::Label("yolo".into()),
                 policy: "ask".into(),
                 review_by: None,
+            },
+            ClientMsg::SubmitReview {
+                repo: "acme/api".into(),
+                number: 42,
+                review: ReviewDraft {
+                    sha: "abc123".into(),
+                    event: "REQUEST_CHANGES".into(),
+                    body: "要修正 1 件です。".into(),
+                    comments: vec![
+                        InlineComment {
+                            path: "src/a.rs".into(),
+                            line_start: 10,
+                            line_end: Some(12),
+                            body: "Null check".into(),
+                        },
+                        InlineComment {
+                            path: "src/b.rs".into(),
+                            line_start: 3,
+                            line_end: None,
+                            body: "命名".into(),
+                        },
+                    ],
+                },
             },
         ]
     }

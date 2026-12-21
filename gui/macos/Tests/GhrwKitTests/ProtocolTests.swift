@@ -57,6 +57,7 @@ final class ProtocolTests: XCTestCase {
         XCTAssertEqual(snap.autoActions.first?.action, "approve")
         XCTAssertEqual(snap.actions, ["Open in browser"])
         XCTAssertTrue(snap.hasOnSelect)
+        XCTAssertTrue(snap.hasSubmitReview)
         XCTAssertEqual(snap.warnings.count, 1)
         XCTAssertNotNil(parseTime(snap.polledAt))
 
@@ -77,6 +78,12 @@ final class ProtocolTests: XCTestCase {
             .addRule(target: .author("alice"), policy: "comment_only", reviewBy: "2027-01-19"),
             .select(repo: "acme/api", number: 42),
             .addRule(target: .label("yolo"), policy: "ask", reviewBy: nil),
+            .submitReview(repo: "acme/api", number: 42, review: ReviewDraft(
+                sha: "abc123", event: "REQUEST_CHANGES", body: "要修正 1 件です。",
+                comments: [
+                    InlineComment(path: "src/a.rs", lineStart: 10, lineEnd: 12, body: "Null check"),
+                    InlineComment(path: "src/b.rs", lineStart: 3, body: "命名"),
+                ])),
         ]
         XCTAssertEqual(ours.count, expected.count)
         for (msg, want) in zip(ours, expected) {
@@ -144,5 +151,44 @@ final class ProtocolTests: XCTestCase {
         XCTAssertTrue(pr.summaryIsStale)
         pr.headSha = "old"
         XCTAssertFalse(pr.summaryIsStale)
+    }
+
+    func testInlineDraftStartsFromTheFindings() {
+        let findings = [
+            Finding(severity: "must", title: "Null", path: "a.rs", lineStart: 10, lineEnd: 12,
+                    problem: "p", impact: "i", suggestion: "s"),
+            Finding(severity: "nit", title: "Name", path: "b.rs", lineStart: 3),
+            Finding(severity: "want", title: "No path"),
+        ]
+        var d = InlineDraft(verdict: Verdict(state: "done", reviewedSha: "abc", must: 1, nit: 1,
+                                             summary: "s1", findings: findings))
+        XCTAssertEqual(d.picked, [true, false, true])
+        XCTAssertEqual(d.event, "REQUEST_CHANGES")
+        XCTAssertEqual(d.body, "s1")
+        XCTAssertEqual(d.bodies[0], """
+            ![must](https://img.shields.io/badge/review-must-red.svg) **Null**
+            - **問題**: p
+            - **影響**: i
+            - **提案**: s
+            """)
+        // A finding without a place is left out of the inline comments.
+        var r = d.review(findings: findings)
+        XCTAssertEqual(r.sha, "abc")
+        XCTAssertEqual(r.comments.map(\.path), ["a.rs"])
+        XCTAssertEqual(r.comments[0].lineEnd, 12)
+        XCTAssertTrue(d.canSend(findings: findings))
+
+        d.picked = [false, true, false]
+        d.bodies[1] = "edited"
+        r = d.review(findings: findings)
+        XCTAssertEqual(r.comments, [InlineComment(path: "b.rs", lineStart: 3, body: "edited")])
+
+        d.bodies[1] = "  "
+        XCTAssertFalse(d.canSend(findings: findings))
+        d.picked = [false, false, false]
+        d.body = ""
+        XCTAssertFalse(d.canSend(findings: findings))
+        d.event = "APPROVE"
+        XCTAssertTrue(d.canSend(findings: findings))
     }
 }

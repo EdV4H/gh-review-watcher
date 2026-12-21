@@ -42,6 +42,20 @@ pub fn run_command_then(command: &str, pr: &PullRequest, done: impl FnOnce() + S
     spawn_then(expand_template(command, pr), Some(Box::new(done)));
 }
 
+/// Like [`run_command_then`], writing `input` to the command's stdin.
+pub fn run_command_with_input_then(
+    command: &str,
+    pr: &PullRequest,
+    input: String,
+    done: impl FnOnce() + Send + 'static,
+) {
+    spawn_with(
+        expand_template(command, pr),
+        Some(input),
+        Some(Box::new(done)),
+    );
+}
+
 /// Run a hook the poll planned, with `{prev_status}` filled in.
 pub fn run_hook(run: &HookRun) {
     spawn(expand_with_prev(&run.command, &run.pr, run.prev_status));
@@ -54,18 +68,31 @@ fn spawn(expanded: String) {
 type Done = Box<dyn FnOnce() + Send>;
 
 fn spawn_then(expanded: String, done: Option<Done>) {
+    spawn_with(expanded, None, done);
+}
+
+fn spawn_with(expanded: String, input: Option<String>, done: Option<Done>) {
     log(&format!("Running: {expanded}"));
     match Command::new("sh")
         .arg("-c")
         .arg(&expanded)
-        .stdin(Stdio::null())
+        .stdin(if input.is_some() {
+            Stdio::piped()
+        } else {
+            Stdio::null()
+        })
         .stdout(Stdio::null())
         .stderr(Stdio::piped())
         .spawn()
     {
-        Ok(child) => {
+        Ok(mut child) => {
             // Wait for the child in a separate thread to capture stderr
             std::thread::spawn(move || {
+                if let (Some(input), Some(mut stdin)) = (input, child.stdin.take()) {
+                    use std::io::Write;
+                    // A command that does not read its input is not an error.
+                    let _ = stdin.write_all(input.as_bytes());
+                }
                 match child.wait_with_output() {
                     Ok(output) => {
                         if !output.status.success() {
@@ -113,6 +140,26 @@ mod tests {
         assert!(existed, "callback ran before the command finished");
         let _ = std::fs::remove_file(&marker);
     }
+    #[test]
+    fn input_reaches_the_commands_stdin() {
+        let (tx, rx) = std::sync::mpsc::channel();
+        let out = std::env::temp_dir().join(format!("ghrw-stdin-{}", std::process::id()));
+        let cmd = format!("cat > {}", out.display());
+        let o = out.clone();
+        run_command_with_input_then(
+            &cmd,
+            &PullRequest::default(),
+            "{\"a\":1}".into(),
+            move || {
+                tx.send(std::fs::read_to_string(&o).unwrap_or_default())
+                    .unwrap();
+            },
+        );
+        let got = rx.recv_timeout(std::time::Duration::from_secs(5)).unwrap();
+        assert_eq!(got, "{\"a\":1}");
+        let _ = std::fs::remove_file(&out);
+    }
+
     use crate::github::{AuthorInfo, LabelInfo, PrKind, RepoInfo};
 
     fn sample_pr(title: &str, labels: &[&str]) -> PullRequest {

@@ -253,6 +253,89 @@ async fn requests_are_acknowledged() {
 }
 
 #[tokio::test]
+async fn submit_review_pipes_the_draft_to_the_command() {
+    let out = std::env::temp_dir().join(format!("ghrw-submit-{}", rand_suffix()));
+    let config = Config {
+        submit_review: Some(ghrw_core::config::SelectCommand {
+            command: format!("cat > {}", out.display()),
+        }),
+        ..Config::default()
+    };
+    let mut h = start(config).await;
+    h.events
+        .send(WatcherEvent::Updated(snapshot(vec![pr(3, Status::Decide)])))
+        .unwrap();
+    tokio::time::sleep(Duration::from_millis(100)).await;
+    let mut c = Client::connect(&h.path).await;
+    c.recv().await; // hello
+    match c.recv().await {
+        ServerMsg::Snapshot {
+            has_submit_review, ..
+        } => assert!(has_submit_review),
+        other => panic!("{other:?}"),
+    }
+
+    let draft = proto::ReviewDraft {
+        sha: "abc".into(),
+        event: "COMMENT".into(),
+        body: String::new(),
+        comments: vec![proto::InlineComment {
+            path: "a.rs".into(),
+            line_start: 3,
+            line_end: None,
+            body: "here".into(),
+        }],
+    };
+    let bad = proto::ReviewDraft {
+        event: "DISMISS".into(),
+        ..draft.clone()
+    };
+    c.send(&ClientMsg::SubmitReview {
+        repo: "o/r".into(),
+        number: 3,
+        review: bad,
+    })
+    .await;
+    match c.recv().await {
+        ServerMsg::Ack { ok, message } => assert!(!ok && message.contains("DISMISS")),
+        other => panic!("{other:?}"),
+    }
+    let empty = proto::ReviewDraft {
+        comments: vec![],
+        ..draft.clone()
+    };
+    c.send(&ClientMsg::SubmitReview {
+        repo: "o/r".into(),
+        number: 3,
+        review: empty,
+    })
+    .await;
+    assert!(matches!(c.recv().await, ServerMsg::Ack { ok: false, .. }));
+
+    c.send(&ClientMsg::SubmitReview {
+        repo: "o/r".into(),
+        number: 3,
+        review: draft.clone(),
+    })
+    .await;
+    match c.recv().await {
+        ServerMsg::Ack { ok, message } => assert!(ok, "{message}"),
+        other => panic!("{other:?}"),
+    }
+    // The command finishing asks for a poll.
+    timeout(Duration::from_secs(5), h.refreshes.recv())
+        .await
+        .unwrap()
+        .unwrap();
+    let written = std::fs::read_to_string(&out).unwrap();
+    assert_eq!(
+        proto::decode::<proto::ReviewDraft>(&written).unwrap(),
+        draft
+    );
+    let _ = std::fs::remove_file(&out);
+}
+
+#[tokio::test]
 async fn select_runs_on_select() {
     let marker = std::env::temp_dir().join(format!("ghrw-select-{}", rand_suffix()));
     let config = Config {

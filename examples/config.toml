@@ -76,6 +76,11 @@ command = """/Applications/Utilities/Notifier.app/Contents/MacOS/Notifier \
 name = "close-review-tab"
 command = "echo '[REMOVE] {repo}#{number}' >> /tmp/gh-review-watcher-hooks.log && close-merged-review-tab '{number}' '{repo}' >> /tmp/gh-review-watcher-hooks.log 2>&1"
 
+# --- submit_review: アプリのまとめ画面から、選んだ指摘をインラインコメントで送る ---
+# 下書き（{sha, event, body, comments}）は stdin で渡る。差分外の行の指摘は本文に回る。
+[submit_review]
+command = "submit-review '{repo}' '{number}' inline >> /tmp/gh-review-watcher-auto.log 2>&1"
+
 # --- on_select: Enter押下時（既定の1アクション） ---
 
 # ブラウザでPRを開く

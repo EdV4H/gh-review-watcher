@@ -253,6 +253,7 @@ mod tests {
             polled_at: String::new(),
             actions: vec!["Approve".into()],
             has_on_select: false,
+            has_submit_review: false,
         };
         match ui_event_of(msg) {
             Some(UiEvent::Snapshot { snap, actions }) => {

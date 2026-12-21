@@ -32,6 +32,11 @@ final class BoardModel: ObservableObject {
     @Published private(set) var refreshing = false
     /// The PR whose summary is open (Space or the まとめ chip), by `Pr.id`.
     @Published private(set) var summaryID: String?
+    /// The summary shows the inline screen (pick findings, edit, send).
+    @Published var inlineMode = false
+    /// Inline drafts by `Pr.id@reviewed_sha`, kept while the app runs so
+    /// going back to the list does not lose edits.
+    @Published private var drafts: [String: InlineDraft] = [:]
 
     private var connection: DaemonConnection?
     private var retry: Task<Void, Never>?
@@ -65,6 +70,7 @@ final class BoardModel: ObservableObject {
 
     func openSummary(_ pr: Pr) {
         summaryID = pr.id
+        inlineMode = false
     }
 
     /// Space on the highlighted row.
@@ -75,6 +81,32 @@ final class BoardModel: ObservableObject {
 
     func closeSummary() {
         summaryID = nil
+        inlineMode = false
+    }
+
+    /// Esc: inline screen → summary → list.
+    func back() {
+        if inlineMode { inlineMode = false } else { closeSummary() }
+    }
+
+    private func draftKey(_ pr: Pr, _ v: Verdict) -> String { "\(pr.id)@\(v.reviewedSha)" }
+
+    func draft(for pr: Pr, _ v: Verdict) -> InlineDraft {
+        drafts[draftKey(pr, v)] ?? InlineDraft(verdict: v)
+    }
+
+    func setDraft(_ d: InlineDraft, for pr: Pr, _ v: Verdict) {
+        drafts[draftKey(pr, v)] = d
+    }
+
+    /// Send the inline draft through `[submit_review]`.
+    func sendInline(_ pr: Pr, _ v: Verdict) {
+        let d = draft(for: pr, v)
+        guard send(.submitReview(repo: pr.repo, number: pr.number, review: d.review(findings: v.findings))) else {
+            return
+        }
+        drafts[draftKey(pr, v)] = nil
+        inlineMode = false
     }
 
     /// Enter on the highlighted row.
@@ -162,12 +194,14 @@ final class BoardModel: ObservableObject {
         send(.addRule(target: target, policy: policy, reviewBy: reviewByDate()))
     }
 
-    private func send(_ msg: ClientMsg) {
+    @discardableResult
+    private func send(_ msg: ClientMsg) -> Bool {
         guard let connection, connection.send(msg) else {
             notice = "daemon につながっていません"
             refreshing = false
-            return
+            return false
         }
+        return true
     }
 
     func open(_ url: String) {
