@@ -18,7 +18,16 @@ final class BoardModel: ObservableObject {
     @Published private(set) var pollError: String?
     /// The daemon's reply to the last request, shown in the footer.
     @Published private(set) var notice: String?
-    @Published var tab: Tab = .today
+    @Published var tab: Tab = .today {
+        didSet { selected = 0 }
+    }
+    @Published var filter: TimeFilter = .all {
+        didSet { selected = 0 }
+    }
+    /// Index of the highlighted row in `rows` (keyboard selection).
+    @Published var selected = 0
+    /// A refresh was asked for and its snapshot has not come yet.
+    @Published private(set) var refreshing = false
 
     private var connection: DaemonConnection?
     private var retry: Task<Void, Never>?
@@ -30,7 +39,35 @@ final class BoardModel: ObservableObject {
         connect()
     }
 
+    /// For the menu bar: not narrowed by the time filter.
     var needsMeCount: Int { snapshot.count(in: .today) }
+
+    /// The rows of the current tab under the time filter.
+    var rows: [Pr] { snapshot.rows(in: tab, filter: filter) }
+
+    func count(in tab: Tab) -> Int { snapshot.count(in: tab, filter: filter) }
+
+    func moveSelection(_ delta: Int) {
+        let n = tab == .auto ? snapshot.autoActions.count : rows.count
+        guard n > 0 else { return }
+        selected = min(max(selected + delta, 0), n - 1)
+    }
+
+    /// Enter on the highlighted row.
+    func activateSelected() {
+        guard tab != .auto, rows.indices.contains(selected) else { return }
+        activate(rows[selected])
+    }
+
+    /// Click or Enter: `[on_select]` when the daemon has one (like the TUI's
+    /// Enter), otherwise open the PR.
+    func activate(_ pr: Pr) {
+        if snapshot.hasOnSelect {
+            send(.select(repo: pr.repo, number: pr.number))
+        } else {
+            open(pr.url)
+        }
+    }
 
     func connect() {
         retry?.cancel()
@@ -70,18 +107,26 @@ final class BoardModel: ObservableObject {
         case .snapshot(let snap):
             snapshot = snap
             pollError = nil
+            refreshing = false
+            let n = tab == .auto ? snap.autoActions.count : rows.count
+            if selected >= n { selected = max(n - 1, 0) }
         case .event(let event):
             if let n = GhrwKit.notice(for: event) { notifier.post(n) }
         case .pollError(let message):
             pollError = message
+            refreshing = false
         case let .ack(ok, message):
             notice = ok ? message : "失敗: \(message)"
+            if !ok { refreshing = false }
         case .unknown:
             break
         }
     }
 
-    func refresh() { send(.refresh) }
+    func refresh() {
+        refreshing = true
+        send(.refresh)
+    }
 
     func run(action: String, on pr: Pr) {
         send(.runAction(repo: pr.repo, number: pr.number, action: action))
@@ -94,6 +139,7 @@ final class BoardModel: ObservableObject {
     private func send(_ msg: ClientMsg) {
         guard let connection, connection.send(msg) else {
             notice = "daemon につながっていません"
+            refreshing = false
             return
         }
     }

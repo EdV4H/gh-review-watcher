@@ -47,6 +47,7 @@ final class ProtocolTests: XCTestCase {
         XCTAssertEqual(assigned.title, "日本語のタイトル")
         XCTAssertEqual(snap.autoActions.first?.action, "approve")
         XCTAssertEqual(snap.actions, ["Open in browser"])
+        XCTAssertTrue(snap.hasOnSelect)
         XCTAssertEqual(snap.warnings.count, 1)
         XCTAssertNotNil(parseTime(snap.polledAt))
 
@@ -65,6 +66,7 @@ final class ProtocolTests: XCTestCase {
             .refresh,
             .runAction(repo: "acme/api", number: 42, action: "Open in browser"),
             .addRule(target: .author("alice"), policy: "comment_only", reviewBy: "2027-01-19"),
+            .select(repo: "acme/api", number: 42),
             .addRule(target: .label("yolo"), policy: "ask", reviewBy: nil),
         ]
         XCTAssertEqual(ours.count, expected.count)
@@ -73,6 +75,11 @@ final class ProtocolTests: XCTestCase {
             XCTAssertEqual(line.last, 0x0A)
             XCTAssertEqual(try json(line.dropLast()), try json(want), "\(msg)")
         }
+    }
+
+    func testSnapshotFromAnOlderDaemonHasNoOnSelect() throws {
+        let line = #"{"type":"snapshot","prs":[],"warnings":[],"auto_actions":[],"polled_at":"","actions":[]}"#
+        XCTAssertEqual(try ServerMsg.decode(line: Data(line.utf8)), .snapshot(Snapshot()))
     }
 
     func testUnknownTypesDoNotFail() throws {

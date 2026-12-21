@@ -131,14 +131,17 @@ public struct Snapshot: Codable, Equatable {
     public var polledAt: String
     /// Names of the configured `[[actions]]`.
     public var actions: [String]
+    /// `[on_select]` is configured, so `ClientMsg.select` does something.
+    public var hasOnSelect: Bool
 
     public init(prs: [Pr] = [], warnings: [String] = [], autoActions: [AutoAction] = [],
-                polledAt: String = "", actions: [String] = []) {
+                polledAt: String = "", actions: [String] = [], hasOnSelect: Bool = false) {
         self.prs = prs
         self.warnings = warnings
         self.autoActions = autoActions
         self.polledAt = polledAt
         self.actions = actions
+        self.hasOnSelect = hasOnSelect
     }
 
     enum CodingKeys: String, CodingKey {
@@ -146,6 +149,18 @@ public struct Snapshot: Codable, Equatable {
         case autoActions = "auto_actions"
         case polledAt = "polled_at"
         case actions
+        case hasOnSelect = "has_on_select"
+    }
+
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        prs = try c.decode([Pr].self, forKey: .prs)
+        warnings = try c.decode([String].self, forKey: .warnings)
+        autoActions = try c.decode([AutoAction].self, forKey: .autoActions)
+        polledAt = try c.decode(String.self, forKey: .polledAt)
+        actions = try c.decode([String].self, forKey: .actions)
+        // Older daemons do not send it.
+        hasOnSelect = try c.decodeIfPresent(Bool.self, forKey: .hasOnSelect) ?? false
     }
 }
 
@@ -260,6 +275,8 @@ public enum ClientMsg: Equatable, Encodable {
     case refresh
     /// Run one of the configured `[[actions]]` (by name) on a PR.
     case runAction(repo: String, number: UInt64, action: String)
+    /// Run `[on_select]` on a PR (the TUI's Enter).
+    case select(repo: String, number: UInt64)
     /// Append a rule to rules.toml. `reviewBy` is `YYYY-MM-DD`.
     case addRule(target: RuleTarget, policy: String, reviewBy: String?)
 
@@ -278,6 +295,10 @@ public enum ClientMsg: Equatable, Encodable {
             try c.encode(repo, forKey: .repo)
             try c.encode(number, forKey: .number)
             try c.encode(action, forKey: .action)
+        case let .select(repo, number):
+            try c.encode("select", forKey: .type)
+            try c.encode(repo, forKey: .repo)
+            try c.encode(number, forKey: .number)
         case let .addRule(target, policy, reviewBy):
             try c.encode("add_rule", forKey: .type)
             try c.encode(target, forKey: .target)

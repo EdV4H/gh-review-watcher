@@ -122,6 +122,10 @@ pub enum ServerMsg {
         polled_at: String,
         /// Names of the configured `[[actions]]`, for a client's menu.
         actions: Vec<String>,
+        /// `[on_select]` is configured, so [`ClientMsg::Select`] does
+        /// something. Clients without it open the PR themselves.
+        #[serde(default)]
+        has_on_select: bool,
     },
     Event {
         // Boxed only to keep `ServerMsg` small; the JSON is the same.
@@ -150,6 +154,8 @@ pub enum ClientMsg {
         number: u64,
         action: String,
     },
+    /// Run `[on_select]` on a PR (the TUI's Enter).
+    Select { repo: String, number: u64 },
     /// Append a rule to rules.toml. `policy` is a policy id.
     AddRule {
         target: RuleTarget,
@@ -191,6 +197,7 @@ mod tests {
                 auto_actions: vec![],
                 polled_at: "2026-12-20T00:00:00Z".into(),
                 actions: vec!["Approve".into()],
+                has_on_select: false,
             },
             ServerMsg::Event {
                 event: Box::new(Event::StatusChanged {
@@ -290,6 +297,7 @@ mod tests {
                 auto_actions: vec![action.clone()],
                 polled_at: "2026-12-20T09:10:11.123456789+00:00".into(),
                 actions: vec!["Open in browser".into()],
+                has_on_select: true,
             },
             ServerMsg::Event {
                 event: Box::new(Event::NewPr { pr: full.clone() }),
@@ -329,6 +337,10 @@ mod tests {
                 target: RuleTarget::Author("alice".into()),
                 policy: "comment_only".into(),
                 review_by: Some("2027-01-19".into()),
+            },
+            ClientMsg::Select {
+                repo: "acme/api".into(),
+                number: 42,
             },
             ClientMsg::AddRule {
                 target: RuleTarget::Label("yolo".into()),

@@ -26,6 +26,23 @@ final class BoardTests: XCTestCase {
         XCTAssertEqual(snap.count(in: .auto), 0)
     }
 
+    func testTimeFilterKeepsRecentAndUnreadableTimes() {
+        let now = parseTime("2026-12-20T12:00:00Z")!
+        let snap = Snapshot(prs: [
+            pr(1, status: "new", needsMe: true, updated: "2026-12-20T00:00:00Z"),  // 12h
+            pr(2, status: "new", needsMe: true, updated: "2026-12-16T00:00:00Z"),  // 4.5d
+            pr(3, status: "new", needsMe: true, updated: "2026-11-01T00:00:00Z"),  // old
+            // Sorts first: "?" is after "2" in the string order used for times.
+            pr(4, status: "new", needsMe: true, updated: "?"),
+        ], autoActions: [AutoAction(at: "x", repo: "o/r", number: 1, action: "approve",
+                                    policy: "p", rule: "r", sha: "s", note: "")])
+        XCTAssertEqual(snap.rows(in: .today, filter: .day, now: now).map(\.number), [4, 1])
+        XCTAssertEqual(snap.rows(in: .today, filter: .week, now: now).map(\.number), [4, 1, 2])
+        XCTAssertEqual(snap.count(in: .today, filter: .all, now: now), 4)
+        XCTAssertEqual(snap.count(in: .auto, filter: .day, now: now), 1)
+        XCTAssertEqual(TimeFilter.week.next, .all)
+    }
+
     func testSocketPathFollowsXdgStateHome() {
         XCTAssertEqual(daemonSocketPath(environment: ["XDG_STATE_HOME": "/s"], home: "/h"),
                        "/s/gh-review-watcher/daemon.sock")
