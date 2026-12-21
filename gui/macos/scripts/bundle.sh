@@ -12,6 +12,9 @@
 #   CONFIG=debug gui/macos/scripts/bundle.sh
 #   DAEMON_BIN=/path/to/gh-review-watcher gui/macos/scripts/bundle.sh   # use a prebuilt binary
 #   NO_DAEMON=1 gui/macos/scripts/bundle.sh                              # app only
+#   UNIVERSAL=1 ...        # Apple Silicon + Intel (the release workflow)
+#   SIGN_IDENTITY="Developer ID Application: ..." ...   # sign for distribution
+#                          # (hardened runtime + timestamp); default is ad-hoc
 set -euo pipefail
 
 cd "$(dirname "$0")/.."
@@ -22,8 +25,12 @@ app="build/${name}.app"
 agent_label="io.github.edv4h.gh-review-watcher.agent"
 version="$(sed -n 's/^version = "\(.*\)"/\1/p' "$root/Cargo.toml" | head -1)"
 
-swift build -c "$config" --product "$name"
-bin="$(swift build -c "$config" --show-bin-path)/${name}"
+swift_flags=(-c "$config")
+if [ "${UNIVERSAL:-0}" = 1 ]; then
+  swift_flags+=(--arch arm64 --arch x86_64)
+fi
+swift build "${swift_flags[@]}" --product "$name"
+bin="$(swift build "${swift_flags[@]}" --show-bin-path)/${name}"
 
 daemon_bin=""
 if [ "${NO_DAEMON:-0}" != 1 ]; then
@@ -105,8 +112,13 @@ PLIST
 # Ad-hoc signature so macOS lets it post notifications and register as a
 # login item on this machine.
 # Inner binary first, then the bundle.
-if [ -n "$daemon_bin" ]; then
-  codesign --force --sign - "$app/Contents/MacOS/gh-review-watcher"
+if [ -n "${SIGN_IDENTITY:-}" ]; then
+  sign=(codesign --force --options runtime --timestamp --sign "$SIGN_IDENTITY")
+else
+  sign=(codesign --force --sign -)
 fi
-codesign --force --sign - "$app"
+if [ -n "$daemon_bin" ]; then
+  "${sign[@]}" "$app/Contents/MacOS/gh-review-watcher"
+fi
+"${sign[@]}" "$app"
 echo "$app"
