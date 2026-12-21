@@ -8,6 +8,20 @@ struct SummaryView: View {
     @ObservedObject var model: BoardModel
 
     var body: some View {
+        if model.inlineMode, let v = pr.verdict, !v.findings.isEmpty {
+            InlineView(pr: pr, verdict: v, model: model)
+        } else {
+            summary
+        }
+    }
+
+    /// Findings can go out as inline comments from here.
+    private var canInline: Bool {
+        guard model.snapshot.hasSubmitReview, pr.kind == "review", let v = pr.verdict else { return false }
+        return v.state == "done" && !v.findings.isEmpty && !pr.summaryIsStale
+    }
+
+    private var summary: some View {
         VStack(alignment: .leading, spacing: 8) {
             HStack {
                 Button { model.closeSummary() } label: { Text("‹ 一覧に戻る") }
@@ -40,6 +54,13 @@ struct SummaryView: View {
                 Label("まとめの後に push されました。まとめを作り直してください。", systemImage: "exclamationmark.triangle")
                     .font(.caption)
                     .foregroundStyle(.orange)
+            }
+            if canInline {
+                Button { model.inlineMode = true } label: {
+                    Text("指摘を選んでインラインコメントで送る…").frame(maxWidth: .infinity)
+                }
+                .buttonStyle(.bordered)
+                .help("指摘ごとに該当行へコメントします。文面は送る前に直せます")
             }
             Buttons(pr: pr, model: model)
         }
@@ -235,5 +256,103 @@ private struct Buttons: View {
 
     private func label(_ name: String) -> some View {
         Text(name).lineLimit(1).frame(maxWidth: .infinity)
+    }
+}
+
+/// Pick findings, edit their text and send them as one review with inline
+/// comments. Lines outside the diff go into the body (`submit-review inline`).
+private struct InlineView: View {
+    let pr: Pr
+    let verdict: Verdict
+    @ObservedObject var model: BoardModel
+
+    private var draft: InlineDraft { model.draft(for: pr, verdict) }
+
+    private func update(_ change: (inout InlineDraft) -> Void) {
+        var d = draft
+        change(&d)
+        model.setDraft(d, for: pr, verdict)
+    }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            HStack {
+                Button { model.inlineMode = false } label: { Text("‹ まとめに戻る") }
+                    .buttonStyle(.borderless)
+                    .help("Esc。書きかけはアプリを閉じるまで残ります")
+                Spacer()
+                Text("\(pr.repo)#\(pr.number) · \(draft.pickedCount)/\(verdict.findings.count) 件を選択")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+            }
+
+            ScrollView {
+                VStack(alignment: .leading, spacing: 8) {
+                    ForEach(Array(verdict.findings.enumerated()), id: \.offset) { i, f in
+                        row(i, f)
+                    }
+                    Text("レビューの本文").font(.caption.weight(.semibold))
+                    editor(Binding(get: { draft.body }, set: { v in update { $0.body = v } }), height: 54)
+                    Text("差分に出ていない行の指摘は、インラインにできないので本文の「差分外の指摘」に入ります。")
+                        .font(.caption2)
+                        .foregroundStyle(.secondary)
+                }
+                .frame(maxWidth: .infinity, alignment: .leading)
+            }
+
+            if pr.summaryIsStale {
+                Label("まとめの後に push されました。まとめを作り直してください。", systemImage: "exclamationmark.triangle")
+                    .font(.caption)
+                    .foregroundStyle(.orange)
+            }
+            HStack {
+                Picker("", selection: Binding(get: { draft.event }, set: { v in update { $0.event = v } })) {
+                    ForEach(InlineDraft.events) { e in Text(e.label).tag(e.id) }
+                }
+                .pickerStyle(.segmented)
+                .labelsHidden()
+                .frame(width: 240)
+                Spacer()
+                Button {
+                    model.sendInline(pr, verdict)
+                } label: {
+                    Text("送る（\(draft.review(findings: verdict.findings).comments.count) 件）")
+                }
+                .buttonStyle(.borderedProminent)
+                .disabled(pr.summaryIsStale || !draft.canSend(findings: verdict.findings))
+            }
+        }
+    }
+
+    @ViewBuilder private func row(_ i: Int, _ f: Finding) -> some View {
+        let picked = draft.picked.indices.contains(i) && draft.picked[i]
+        VStack(alignment: .leading, spacing: 4) {
+            HStack(alignment: .firstTextBaseline, spacing: 6) {
+                Toggle("", isOn: Binding(get: { picked }, set: { v in update { $0.picked[i] = v } }))
+                    .toggleStyle(.checkbox)
+                    .labelsHidden()
+                    .disabled(f.path.isEmpty || f.lineStart == 0)
+                SeverityBadge(severity: f.severity)
+                Text(f.title).font(.callout.weight(.semibold)).lineLimit(2)
+                Spacer(minLength: 0)
+                if let link = f.permalink(repo: pr.repo, sha: verdict.reviewedSha) {
+                    Link(f.location, destination: link).font(.caption.monospaced()).lineLimit(1)
+                }
+            }
+            if picked {
+                editor(Binding(get: { draft.bodies.indices.contains(i) ? draft.bodies[i] : "" },
+                               set: { v in update { $0.bodies[i] = v } }),
+                       height: 84)
+            }
+        }
+        .padding(6)
+        .background(Color.primary.opacity(picked ? 0.06 : 0.02), in: RoundedRectangle(cornerRadius: 6))
+    }
+
+    private func editor(_ text: Binding<String>, height: CGFloat) -> some View {
+        TextEditor(text: text)
+            .font(.caption)
+            .frame(height: height)
+            .overlay(RoundedRectangle(cornerRadius: 4).stroke(Color.secondary.opacity(0.3)))
     }
 }

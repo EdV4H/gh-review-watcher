@@ -32,6 +32,12 @@ pub struct Config {
     #[serde(default)]
     pub on_select: Option<SelectCommand>,
 
+    /// Sends a review with inline comments that a client put together from a
+    /// summary. The command gets `{"sha", "event", "body", "comments": [{"path",
+    /// "line_start", "line_end", "body"}]}` on stdin.
+    #[serde(default)]
+    pub submit_review: Option<SelectCommand>,
+
     /// Manual actions the user can pick from a popup menu (key `a`) and run
     /// against the selected PR. Each has a display `name` and a `command`
     /// (same `{repo}/{number}/{title}/{author}/{url}/{labels}` templating).
@@ -162,6 +168,7 @@ impl Default for Config {
             on_remove: Vec::new(),
             on_status_change: Vec::new(),
             on_select: None,
+            submit_review: None,
             actions: Vec::new(),
         }
     }

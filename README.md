@@ -149,6 +149,13 @@ gh-review-watcher record-action <owner/repo> <number> <action> [--policy P] [--r
 2. **読む**: アプリで行の「まとめ」ボタンか `Space` でまとめを開きます。要約、must / want / nit の指摘（ファイル:行のリンクはレビューした commit 固定）、判定ボタンが出ます。
 3. **判定**: ボタンは `submit-review <repo> <番号> <approve|approve_comment|comment|skip>` を呼びます。送るのはレビュー 1 件で、まとめた commit に固定します。まとめの後に push されていたら送らずに止まります。`skip`（見送り）は何も送らず、その head の間は「今やること」から外します。
 
+4. **インラインで送る**: まとめ画面の「指摘を選んでインラインコメントで送る…」で、指摘ごとにチェックを付け、文面を直して、コメント / 変更依頼 / Approve のレビュー 1 件で送れます（must と want が最初から選ばれています）。`[submit_review]` の `command` に下書き `{"sha", "event", "body", "comments": [{"path", "line_start", "line_end", "body"}]}` が stdin で渡ります。例の `submit-review <repo> <番号> inline` は、行を PR の差分と突き合わせ、差分に出ていない行の指摘は本文の「差分外の指摘」に回します（差分の外にインラインコメントを付けると GitHub がレビューごと断るため）。書きかけはアプリを閉じるまで残ります。
+
+```toml
+[submit_review]
+command = "submit-review '{repo}' '{number}' inline >> /tmp/gh-review-watcher-auto.log 2>&1"
+```
+
 判定ボタンは `[[actions]]` で、PR ごとに出るかは `when` で決まります（daemon が PR ごとに計算してアプリに渡します）。例では `status = "decide"` にしているので、まとめがその head のものの間だけ出ます。`recommend = ["approve"]` のように書いておくと、判定ファイルの `recommend` がそれに当たるボタンが色付きになります。`report` のときの `recommend` は、must があれば `comment`、指摘があれば `approve_comment`、無ければ `approve` です。
 
 ### Claude の判定ファイル
@@ -246,7 +253,7 @@ plist には今の `PATH` を書き込むので、`gh` や `claude` が見える
 - 行のクリック（または Enter）で、`[on_select]` があれば daemon 側でそれを実行し、無ければブラウザで PR を開きます（TUI の Enter と同じ）。右クリックで「ブラウザで開く」、「まとめを見る」、その PR に出せる `[[actions]]` の実行、ルールの追加（この作者 / このリポジトリ / このラベル → 方針。見直し日は 30 日後）ができます。
 - 「全部 / 24h / 7d」で更新された時間で絞れます（TUI の `Tab`）。メニューバーの件数は絞りません。
 - キー操作は TUI と同じです: `j` / `k`（↑↓）で移動、`Enter` で実行、`1`〜`4` でタブ、`Tab` で時間の絞り込み、`r` で取り直し。TUI の `a` と `R` は右クリックのメニューにあります。
-- `Space` か行の「まとめ」ボタンで、その PR のまとめ（Claude の要約と指摘）を開きます。下に判定ボタンが並び、おすすめのものが色付きです。`Esc` / `Space` で一覧に戻ります（上の「PR まとめ → 判定」）。
+- `Space` か行の「まとめ」ボタンで、その PR のまとめ（Claude の要約と指摘）を開きます。下に判定ボタンが並び、おすすめのものが色付きです。`[submit_review]` があれば、指摘を選んでインラインコメントで送る画面にも進めます。`Esc` / `Space` で一覧に戻ります（インラインの画面では文字入力のため `Esc` だけ）。詳しくは上の「PR まとめ → 判定」。
 - どこからでも `⌃⌥P` で一覧を開閉できます（アクセシビリティの許可は要りません）。開いたらそのまま `j`/`k` や `Enter` が効きます。キーは `defaults write io.github.edv4h.gh-review-watcher.bar hotkey "cmd+shift+p"` のように変えられます（`cmd` `ctrl` `opt` `shift` と英字・数字・`space`。修飾キーが 1 つは必要）。変えたらアプリを起動し直してください。ほかのアプリが使っているキーなら、一覧の下にそう出ます。
 - 新しいレビュー依頼、自分の番になった状態変化、自動で進めたものを macOS の通知で知らせます。通知をクリックすると PR を開きます。
 - daemon が止まっていれば「daemon が動いていません」と出し、3 秒ごとにつなぎ直します。

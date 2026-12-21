@@ -307,16 +307,20 @@ struct Footer: View {
 /// The TUI's keys, as invisible buttons with keyboard shortcuts: j/k and
 /// arrows move, Enter runs on_select (or opens), Space opens the summary,
 /// 1-4 switch tabs, Tab cycles the time filter, r refreshes. Right-click
-/// covers the TUI's `a` and `R`. In the summary, Esc / Delete / Space go back.
+/// covers the TUI's `a` and `R`. In the summary, Esc / Delete / Space go back;
+/// on the inline screen only Esc does, so typing is left alone.
 struct KeyCommands: View {
     @ObservedObject var model: BoardModel
 
     var body: some View {
         ZStack {
-            if model.summaryPr != nil {
-                key(.escape) { model.closeSummary() }
-                key(.delete) { model.closeSummary() }
-                key(.space) { model.closeSummary() }
+            if model.summaryPr != nil && model.inlineMode {
+                // Text is being edited here: only Esc, no plain-letter keys.
+                key(.escape) { model.back() }
+            } else if model.summaryPr != nil {
+                key(.escape) { model.back() }
+                key(.delete) { model.back() }
+                key(.space) { model.back() }
                 key("r") { model.refresh() }
             } else {
                 key("j") { model.moveSelection(1) }

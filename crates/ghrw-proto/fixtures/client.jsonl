@@ -3,3 +3,4 @@
 {"type":"add_rule","target":{"field":"author","value":"alice"},"policy":"comment_only","review_by":"2027-01-19"}
 {"type":"select","repo":"acme/api","number":42}
 {"type":"add_rule","target":{"field":"label","value":"yolo"},"policy":"ask","review_by":null}
+{"type":"submit_review","repo":"acme/api","number":42,"review":{"sha":"abc123","event":"REQUEST_CHANGES","body":"要修正 1 件です。","comments":[{"path":"src/a.rs","line_start":10,"line_end":12,"body":"Null check"},{"path":"src/b.rs","line_start":3,"line_end":null,"body":"命名"}]}}
