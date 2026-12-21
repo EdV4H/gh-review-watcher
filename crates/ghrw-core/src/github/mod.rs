@@ -196,10 +196,15 @@ struct GqlError {
 #[serde(rename_all = "camelCase")]
 struct Data {
     rate_limit: Option<RateLimit>,
-    requested: SearchResult,
-    reviewed: SearchResult,
-    mine: SearchResult,
-    assigned: SearchResult,
+    // A search that failed as a whole comes back as null next to an error.
+    #[serde(default)]
+    requested: Option<SearchResult>,
+    #[serde(default)]
+    reviewed: Option<SearchResult>,
+    #[serde(default)]
+    mine: Option<SearchResult>,
+    #[serde(default)]
+    assigned: Option<SearchResult>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -386,6 +391,31 @@ pub struct Fetched {
     pub rate_limit: Option<RateLimit>,
     /// Searches that matched more PRs than one page holds: `(name, total)`.
     pub truncated: Vec<(&'static str, u64)>,
+    /// GraphQL errors that came with data, summarized for display. The PRs
+    /// they hit are missing from `prs`; the rest is usable.
+    pub partial_errors: Vec<String>,
+}
+
+/// One line per distinct error message, with a count and a hint for the
+/// common SSO case.
+fn summarize_errors(errors: &[GqlError]) -> Vec<String> {
+    let mut seen: Vec<(String, usize)> = Vec::new();
+    for e in errors {
+        match seen.iter_mut().find(|(m, _)| *m == e.message) {
+            Some((_, n)) => *n += 1,
+            None => seen.push((e.message.clone(), 1)),
+        }
+    }
+    seen.into_iter()
+        .map(|(msg, n)| {
+            let hint = if msg.contains("SAML") || msg.contains("SSO") {
+                "（gh のトークンをその org の SSO で許可してください）"
+            } else {
+                ""
+            };
+            format!("GitHub が一部の PR を返しませんでした（{n} 件）: {msg}{hint}")
+        })
+        .collect()
 }
 
 /// Turn the raw GraphQL response into PRs for `login`.
@@ -396,11 +426,15 @@ pub struct Fetched {
 pub fn parse_response(json: &str, login: &str) -> Result<Fetched, String> {
     let resp: Response =
         serde_json::from_str(json).map_err(|e| format!("Failed to parse GraphQL JSON: {e}"))?;
-    if !resp.errors.is_empty() {
+    let Some(data) = resp.data else {
         let msgs: Vec<&str> = resp.errors.iter().map(|e| e.message.as_str()).collect();
-        return Err(format!("GraphQL error: {}", msgs.join("; ")));
-    }
-    let data = resp.data.ok_or("GraphQL response has no data")?;
+        return Err(if msgs.is_empty() {
+            "GraphQL response has no data".to_string()
+        } else {
+            format!("GraphQL error: {}", msgs.join("; "))
+        });
+    };
+    let partial_errors = summarize_errors(&resp.errors);
 
     let mut order: Vec<(String, u64)> = Vec::new();
     let mut by_key: HashMap<(String, u64), PullRequest> = HashMap::new();
@@ -413,6 +447,7 @@ pub fn parse_response(json: &str, login: &str) -> Result<Fetched, String> {
         ("assigned", data.assigned),
     ];
     for (name, result) in searches {
+        let Some(result) = result else { continue };
         let total = result.issue_count;
         let mut count = 0u64;
         for raw in result.nodes.into_iter().flatten() {
@@ -454,6 +489,7 @@ pub fn parse_response(json: &str, login: &str) -> Result<Fetched, String> {
         prs,
         rate_limit: data.rate_limit,
         truncated,
+        partial_errors,
     })
 }
 
@@ -479,6 +515,29 @@ fn run_gh(args: &[&str]) -> Result<String, String> {
     Ok(String::from_utf8_lossy(&output.stdout).into_owned())
 }
 
+/// Like [`run_gh`], but keeps the output when `gh` exits non-zero because
+/// the GraphQL response carried errors next to usable data (for example a
+/// PR in an org whose SSO the token is not authorized for).
+fn run_gh_graphql(args: &[&str]) -> Result<String, String> {
+    let output = Command::new("gh")
+        .args(args)
+        .output()
+        .map_err(|e| format!("Failed to run gh: {e}"))?;
+    let stdout = String::from_utf8_lossy(&output.stdout).into_owned();
+    if output.status.success() || has_data(&stdout) {
+        return Ok(stdout);
+    }
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    Err(format!("gh command failed: {}", stderr.trim()))
+}
+
+fn has_data(json: &str) -> bool {
+    serde_json::from_str::<serde_json::Value>(json)
+        .ok()
+        .and_then(|v| v.get("data").map(|d| !d.is_null()))
+        .unwrap_or(false)
+}
+
 /// The authenticated user's login, looked up once per process.
 pub fn viewer_login() -> Result<String, String> {
     static LOGIN: OnceLock<String> = OnceLock::new();
@@ -495,7 +554,8 @@ pub fn viewer_login() -> Result<String, String> {
 }
 
 /// Fetch every PR the watcher shows, with statuses, in one GraphQL request.
-pub fn fetch_prs() -> Result<Vec<PullRequest>, String> {
+/// PRs from one poll, plus warnings for PRs GitHub would not return.
+pub fn fetch_prs() -> Result<(Vec<PullRequest>, Vec<String>), String> {
     let login = viewer_login()?;
     let queries = search_queries(&login);
     let mut args: Vec<String> = vec![
@@ -509,7 +569,7 @@ pub fn fetch_prs() -> Result<Vec<PullRequest>, String> {
         args.push(format!("{name}={q}"));
     }
     let argv: Vec<&str> = args.iter().map(String::as_str).collect();
-    let json = run_gh(&argv)?;
+    let json = run_gh_graphql(&argv)?;
     let fetched = parse_response(&json, &login)?;
     if let Some(rl) = &fetched.rate_limit {
         log(&format!(
@@ -522,7 +582,10 @@ pub fn fetch_prs() -> Result<Vec<PullRequest>, String> {
             "Search '{name}' matched {total} PRs; only the 50 most recently updated are shown"
         ));
     }
-    Ok(fetched.prs)
+    for e in &fetched.partial_errors {
+        log(e);
+    }
+    Ok((fetched.prs, fetched.partial_errors))
 }
 
 #[cfg(test)]
@@ -599,6 +662,34 @@ mod tests {
         let err =
             parse_response(r#"{"data":null,"errors":[{"message":"boom"}]}"#, "me").unwrap_err();
         assert!(err.contains("boom"), "{err}");
+    }
+
+    #[test]
+    fn errors_next_to_data_become_warnings() {
+        let json = r#"{
+          "data": {
+            "requested": {"issueCount": 2, "nodes": [null, {"number": 5, "title": "ok",
+              "url": "u", "updatedAt": "2026-12-20T00:00:00Z", "author": {"login": "a"},
+              "repository": {"nameWithOwner": "o/r"}}]},
+            "reviewed": null,
+            "mine": {"issueCount": 0, "nodes": []},
+            "assigned": {"issueCount": 0, "nodes": []}
+          },
+          "errors": [
+            {"message": "Resource protected by organization SAML enforcement."},
+            {"message": "Resource protected by organization SAML enforcement."},
+            {"message": "Something else"}
+          ]
+        }"#;
+        let f = parse_response(json, "me").unwrap();
+        assert_eq!(f.prs.len(), 1);
+        assert_eq!(f.prs[0].number, 5);
+        assert_eq!(f.partial_errors.len(), 2, "{:?}", f.partial_errors);
+        assert!(f.partial_errors[0].contains("2 件"));
+        assert!(f.partial_errors[0].contains("SSO"));
+        assert!(has_data(json));
+        assert!(!has_data(r#"{"data":null,"errors":[]}"#));
+        assert!(!has_data("not json"));
     }
 
     #[test]
