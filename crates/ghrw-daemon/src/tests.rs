@@ -44,11 +44,16 @@ async fn start(config: Config) -> Harness {
     }
 }
 
-fn rand_suffix() -> u128 {
-    std::time::SystemTime::now()
+/// Unique per call within this process. The clock alone is not: macOS
+/// gives microseconds, so tests starting together got the same directory.
+fn rand_suffix() -> String {
+    use std::sync::atomic::{AtomicU64, Ordering};
+    static NEXT: AtomicU64 = AtomicU64::new(0);
+    let nanos = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .unwrap()
-        .as_nanos()
+        .as_nanos();
+    format!("{nanos}-{}", NEXT.fetch_add(1, Ordering::Relaxed))
 }
 
 struct Client {
