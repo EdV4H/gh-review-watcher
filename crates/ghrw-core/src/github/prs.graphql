@@ -23,6 +23,9 @@ fragment Pr on PullRequest {
   headRefOid
   mergeable
   reviewDecision
+  autoMergeRequest {
+    mergeMethod
+  }
   author {
     login
   }

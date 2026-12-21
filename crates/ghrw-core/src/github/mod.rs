@@ -80,6 +80,8 @@ pub struct PrDetail {
     /// `APPROVED`, `CHANGES_REQUESTED`, `REVIEW_REQUIRED`, or `None` when the
     /// base branch requires no review.
     pub review_decision: Option<String>,
+    /// Merge method (`MERGE`, `SQUASH` or `REBASE`) when auto-merge is on.
+    pub auto_merge: Option<String>,
     /// Rollup of the head commit's checks: `SUCCESS`, `FAILURE`, `ERROR`,
     /// `PENDING`, `EXPECTED`, or `None` when there are no checks.
     pub ci: Option<String>,
@@ -243,6 +245,7 @@ struct RawPr {
     #[serde(default)]
     mergeable: String,
     review_decision: Option<String>,
+    auto_merge_request: Option<RawAutoMerge>,
     author: Option<AuthorInfo>,
     repository: Option<RepoInfo>,
     labels: Option<Nodes<LabelInfo>>,
@@ -250,6 +253,13 @@ struct RawPr {
     review_threads: Option<Nodes<RawThread>>,
     files: Option<Nodes<RawFile>>,
     commits: Option<Nodes<RawCommitNode>>,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct RawAutoMerge {
+    #[serde(default)]
+    merge_method: String,
 }
 
 #[derive(Debug, Deserialize)]
@@ -371,6 +381,7 @@ impl RawPr {
                 head_sha: self.head_ref_oid,
                 mergeable: self.mergeable,
                 review_decision: self.review_decision,
+                auto_merge: self.auto_merge_request.map(|a| a.merge_method),
                 ci,
                 reviews,
                 threads,
@@ -742,6 +753,13 @@ mod tests {
         assert!(!find(&prs, 2).in_hook_scope());
         assert!(!find(&prs, 3).in_hook_scope());
         assert!(find(&prs, 4).in_hook_scope());
+    }
+
+    #[test]
+    fn reads_auto_merge() {
+        let prs = parsed();
+        assert_eq!(find(&prs, 3).detail.auto_merge.as_deref(), Some("SQUASH"));
+        assert_eq!(find(&prs, 1).detail.auto_merge, None);
     }
 
     #[test]

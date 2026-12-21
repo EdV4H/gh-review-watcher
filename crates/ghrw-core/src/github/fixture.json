@@ -52,7 +52,8 @@
                 "path": "apps/alchemy/src/main.ts"
               }
             ]
-          }
+          },
+          "autoMergeRequest": null
         }
       ]
     },
@@ -105,7 +106,8 @@
           },
           "files": {
             "nodes": []
-          }
+          },
+          "autoMergeRequest": null
         },
         {}
       ]
@@ -163,6 +165,9 @@
           },
           "files": {
             "nodes": []
+          },
+          "autoMergeRequest": {
+            "mergeMethod": "SQUASH"
           }
         }
       ]
@@ -214,7 +219,8 @@
                 "path": "apps/alchemy/src/main.ts"
               }
             ]
-          }
+          },
+          "autoMergeRequest": null
         },
         {
           "number": 4,
@@ -251,7 +257,8 @@
           },
           "files": {
             "nodes": []
-          }
+          },
+          "autoMergeRequest": null
         }
       ]
     }

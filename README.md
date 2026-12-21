@@ -159,6 +159,10 @@ command = "submit-review '{repo}' '{number}' inline >> /tmp/gh-review-watcher-au
 
 判定ボタンは `[[actions]]` で、PR ごとに出るかは `when` で決まります（daemon が PR ごとに計算してアプリに渡します）。例では `status = "decide"` にしているので、まとめがその head のものの間だけ出ます。`recommend = ["approve"]` のように書いておくと、判定ファイルの `recommend` がそれに当たるボタンが色付きになります。`report` のときの `recommend` は、must があれば `comment`、指摘があれば `approve_comment`、無ければ `approve` です。
 
+### オートマージ
+
+一覧は PR ごとに GitHub のオートマージが ON かを取ってきて、TUI ではタイトルの前に `auto-merge`、アプリでは「自動マージ」の印を出します。ON / OFF にするボタンは `[[actions]]` で、例の [examples/config.toml](examples/config.toml) では自分の PR に「オートマージを ON」、ON の PR に「オートマージを OFF」が出ます（`when = { auto_merge = false }` / `true`）。中身は [examples/scripts/auto-merge.sh](examples/scripts/auto-merge.sh) で、ON は押したときの commit に固定します。もう条件がそろっている PR は、その場でマージされることがあります（gh の仕様）。リポジトリの設定で「Allow auto-merge」が OFF だと ON にできません。
+
 ### Claude の判定ファイル
 
 レビューのフックが `~/.local/state/gh-review-watcher/reviews/<owner>-<repo>-<番号>.json` を書くと、一覧の状態と Verdict 列に反映されます。
@@ -211,6 +215,7 @@ when = { kind = ["review"], status = ["rereview"] }
 | `prev_status` | 変化する前の状態の id（`on_status_change` 向け） |
 | `policy` | rules.toml の方針（`ask` など） |
 | `rule` | rules.toml のルール・ガードの id |
+| `auto_merge` | `true` で GitHub のオートマージが ON の PR だけ、`false` で OFF の PR だけ（リストではなく真偽値） |
 
 値は 1 つなら文字列でも書けます（`kind = "review"`）。`status` は `to`、`prev_status` は `from` とも書けます。
 

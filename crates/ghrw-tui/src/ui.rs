@@ -89,7 +89,7 @@ pub fn draw(f: &mut Frame, app: &App) {
                 verdict_cell,
                 Cell::from(pr.repo().to_string()),
                 Cell::from(format!("#{}", pr.number)),
-                Cell::from(pr.title.clone()),
+                title_cell(pr),
                 Cell::from(Span::styled(
                     pr.labels_str(),
                     Style::default().fg(Color::Cyan),
@@ -431,5 +431,17 @@ fn centered_rect(width: u16, height: u16, area: Rect) -> Rect {
         y,
         width: w,
         height: h,
+    }
+}
+
+/// The title, after an "auto-merge" mark when GitHub's auto-merge is on.
+fn title_cell(pr: &PullRequest) -> Cell<'static> {
+    let title = Span::raw(pr.title.clone());
+    match pr.detail.auto_merge {
+        Some(_) => Cell::from(Line::from(vec![
+            Span::styled("auto-merge ", Style::default().fg(Color::Green)),
+            title,
+        ])),
+        None => Cell::from(title),
     }
 }

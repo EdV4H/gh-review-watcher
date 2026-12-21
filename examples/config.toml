@@ -95,6 +95,21 @@ command = "open {url}"
 name = "Rebase (update branch)"
 command = "gh pr update-branch {number} -R {repo} --rebase"
 
+# --- GitHub のオートマージ（自分の PR） ---
+# auto-merge は examples/scripts/ のヘルパー。`auto_merge = true/false` で、いま ON の
+# PR には OFF だけ、OFF の PR には ON だけが出る。ON は押したときの commit に固定する。
+# もう条件がそろっている PR は、その場でマージされることがある（gh の仕様）。
+# マージ方法は AUTO_MERGE_METHOD=squash などで固定できる（無ければリポジトリの設定から）。
+[[actions]]
+name = "オートマージを ON"
+when = { kind = "mine", auto_merge = false }
+command = "auto-merge '{repo}' '{number}' on '{head_sha}' >> /tmp/gh-review-watcher-auto.log 2>&1"
+
+[[actions]]
+name = "オートマージを OFF"
+when = { auto_merge = true }
+command = "auto-merge '{repo}' '{number}' off >> /tmp/gh-review-watcher-auto.log 2>&1"
+
 # --- PR まとめ → 判定 ---
 # 「まとめを作る」で Claude が読み取り専用でレビューし、判定ファイルにまとめを残す
 # （GitHub には書かない）。アプリでは Space かまとめボタンでまとめを開き、下の判定

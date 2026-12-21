@@ -45,6 +45,7 @@ final class ProtocolTests: XCTestCase {
             problem: "p", impact: "i", suggestion: "s")])
         XCTAssertEqual(full.actions, ["Approve", "まとめコメント"])
         XCTAssertEqual(full.recommendedAction, "まとめコメント")
+        XCTAssertEqual(full.autoMerge, "SQUASH")
         XCTAssertFalse(full.summaryIsStale)
         let assigned = snap.prs[1]
         XCTAssertEqual(assigned.kind, "assigned")
@@ -53,6 +54,7 @@ final class ProtocolTests: XCTestCase {
         XCTAssertNil(assigned.verdict)
         XCTAssertEqual(assigned.actions, [])
         XCTAssertNil(assigned.recommendedAction)
+        XCTAssertNil(assigned.autoMerge)
         XCTAssertEqual(assigned.title, "日本語のタイトル")
         XCTAssertEqual(snap.autoActions.first?.action, "approve")
         XCTAssertEqual(snap.actions, ["Open in browser"])
@@ -120,6 +122,7 @@ final class ProtocolTests: XCTestCase {
         }
         XCTAssertEqual(snap.prs[0].actions, [])
         XCTAssertNil(snap.prs[0].recommendedAction)
+        XCTAssertNil(snap.prs[0].autoMerge)
         XCTAssertNil(snap.prs[0].verdict?.summary)
         XCTAssertEqual(snap.prs[0].verdict?.findings, [])
         XCTAssertEqual(snap.prs[0].verdict?.hasSummary, true)
