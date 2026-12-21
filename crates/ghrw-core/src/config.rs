@@ -95,6 +95,9 @@ pub struct When {
     /// Rule or guard ids from `rules.toml`.
     #[serde(default, deserialize_with = "one_or_many")]
     pub rule: Vec<String>,
+    /// `true`: only PRs with auto-merge on; `false`: only PRs without it.
+    #[serde(default)]
+    pub auto_merge: Option<bool>,
 }
 
 /// Accept `"x"` as well as `["x", "y"]`.
@@ -121,6 +124,9 @@ impl When {
             && ok(&self.prev_status, prev_status.map(|s| s.id()))
             && ok(&self.policy, pr.policy.map(|p| p.id()))
             && ok(&self.rule, pr.rule.as_ref().map(|r| r.id.as_str()))
+            && self
+                .auto_merge
+                .is_none_or(|on| on == pr.detail.auto_merge.is_some())
     }
 
     /// Values that are not known kinds, status ids or policies, for a config
@@ -309,6 +315,34 @@ mod tests {
         assert!(!hook.matches(&pr, None));
         pr.kind = crate::github::PrKind::Review;
         assert!(!hook.matches(&pr, Some(Status::WaitingReview)));
+        assert!(cfg.warnings().is_empty());
+    }
+
+    #[test]
+    fn when_filters_by_auto_merge() {
+        let cfg: Config = toml::from_str(
+            r#"
+            [[actions]]
+            name = "on"
+            command = "echo"
+            when = { kind = "mine", auto_merge = false }
+
+            [[actions]]
+            name = "off"
+            command = "echo"
+            when = { auto_merge = true }
+            "#,
+        )
+        .unwrap();
+        let mut pr = PullRequest {
+            kind: crate::github::PrKind::Mine,
+            ..PullRequest::default()
+        };
+        assert!(cfg.actions[0].matches(&pr, None));
+        assert!(!cfg.actions[1].matches(&pr, None));
+        pr.detail.auto_merge = Some("SQUASH".into());
+        assert!(!cfg.actions[0].matches(&pr, None));
+        assert!(cfg.actions[1].matches(&pr, None));
         assert!(cfg.warnings().is_empty());
     }
 

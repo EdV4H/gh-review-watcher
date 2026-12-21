@@ -136,6 +136,15 @@ struct PrRow: View {
                 .lineLimit(1)
             }
             Spacer(minLength: 0)
+            if pr.autoMerge != nil {
+                Text("自動マージ")
+                    .font(.caption2.weight(.semibold))
+                    .foregroundStyle(.green)
+                    .padding(.horizontal, 5)
+                    .padding(.vertical, 2)
+                    .overlay(RoundedRectangle(cornerRadius: 4).stroke(Color.green.opacity(0.6)))
+                    .help("GitHub のオートマージが ON（\(pr.autoMerge ?? "")）")
+            }
             if pr.verdict?.hasSummary == true {
                 Button {
                     onClick()

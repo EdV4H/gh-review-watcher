@@ -43,6 +43,7 @@ pub fn pr_to_wire(pr: &PullRequest) -> proto::Pr {
         }),
         actions: Vec::new(),
         recommended_action: None,
+        auto_merge: pr.detail.auto_merge.clone(),
     }
 }
 
@@ -129,6 +130,7 @@ pub fn pr_from_wire(p: &proto::Pr) -> PullRequest {
         }),
         detail: PrDetail {
             head_sha: p.head_sha.clone(),
+            auto_merge: p.auto_merge.clone(),
             ..PrDetail::default()
         },
     }
@@ -212,6 +214,7 @@ mod tests {
             }),
             detail: PrDetail {
                 head_sha: "s".into(),
+                auto_merge: Some("SQUASH".into()),
                 ..PrDetail::default()
             },
             ..PullRequest::default()
@@ -227,6 +230,7 @@ mod tests {
         assert_eq!(back.verdict, pr.verdict);
         assert_eq!(back.labels[0].name, "yolo");
         assert_eq!(back.detail.head_sha, "s");
+        assert_eq!(back.detail.auto_merge.as_deref(), Some("SQUASH"));
     }
 
     #[test]

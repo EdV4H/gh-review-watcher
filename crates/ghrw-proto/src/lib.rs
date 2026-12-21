@@ -54,6 +54,10 @@ pub struct Pr {
     /// action lists what it stands for in `recommend`).
     #[serde(default)]
     pub recommended_action: Option<String>,
+    /// Merge method (`MERGE`, `SQUASH` or `REBASE`) when GitHub's auto-merge
+    /// is on for this PR.
+    #[serde(default)]
+    pub auto_merge: Option<String>,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
@@ -338,6 +342,7 @@ mod tests {
             }),
             actions: vec!["Approve".into(), "まとめコメント".into()],
             recommended_action: Some("まとめコメント".into()),
+            auto_merge: Some("SQUASH".into()),
         };
         let assigned = Pr {
             repo: "acme/web".into(),

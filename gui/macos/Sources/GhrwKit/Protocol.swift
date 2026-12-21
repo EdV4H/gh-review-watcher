@@ -166,6 +166,8 @@ public struct Pr: Codable, Hashable, Identifiable {
     public var actions: [String]
     /// The one of `actions` the verdict recommends, to highlight.
     public var recommendedAction: String?
+    /// Merge method (`MERGE`, `SQUASH`, `REBASE`) when GitHub's auto-merge is on.
+    public var autoMerge: String?
 
     public var id: String { "\(repo)#\(number)" }
 
@@ -182,7 +184,7 @@ public struct Pr: Codable, Hashable, Identifiable {
         needsMe: Bool = false, reviewRequested: Bool = false, assigned: Bool = false,
         headSha: String = "", policy: String? = nil, policyLabel: String? = nil,
         rule: RuleRef? = nil, verdict: Verdict? = nil, actions: [String] = [],
-        recommendedAction: String? = nil
+        recommendedAction: String? = nil, autoMerge: String? = nil
     ) {
         self.repo = repo
         self.number = number
@@ -204,6 +206,7 @@ public struct Pr: Codable, Hashable, Identifiable {
         self.verdict = verdict
         self.actions = actions
         self.recommendedAction = recommendedAction
+        self.autoMerge = autoMerge
     }
 
     enum CodingKeys: String, CodingKey {
@@ -219,6 +222,7 @@ public struct Pr: Codable, Hashable, Identifiable {
         case policyLabel = "policy_label"
         case rule, verdict, actions
         case recommendedAction = "recommended_action"
+        case autoMerge = "auto_merge"
     }
 
     public init(from decoder: Decoder) throws {
@@ -244,6 +248,7 @@ public struct Pr: Codable, Hashable, Identifiable {
         // Older daemons do not send it.
         actions = try c.decodeIfPresent([String].self, forKey: .actions) ?? []
         recommendedAction = try c.decodeIfPresent(String.self, forKey: .recommendedAction)
+        autoMerge = try c.decodeIfPresent(String.self, forKey: .autoMerge)
     }
 }
 
