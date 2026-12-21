@@ -158,8 +158,16 @@ struct PrRow: View {
             onClick()
             model.activate(pr)
         }
-        .help(model.snapshot.hasOnSelect ? "クリック / Enter で on_select を実行" : "クリック / Enter でブラウザで開く")
+        .help(rowHelp)
         .contextMenu { menu }
+    }
+
+    private var rowHelp: String {
+        let other = model.snapshot.hasOnSelect ? "o で on_select を実行" : "o でブラウザで開く"
+        if pr.kind == "assigned" {
+            return model.snapshot.hasOnSelect ? "クリック / Enter で on_select を実行" : "クリック / Enter でブラウザで開く"
+        }
+        return "クリック / Enter でまとめを開く（\(other)）"
     }
 
     private var background: Color {
@@ -169,11 +177,11 @@ struct PrRow: View {
 
     @ViewBuilder private var menu: some View {
         if model.snapshot.hasOnSelect {
-            Button("on_select を実行") { model.activate(pr) }
+            Button("on_select を実行（o）") { model.runOnSelect(pr) }
         }
         Button("ブラウザで開く") { model.open(pr.url) }
         if pr.kind != "assigned" {
-            Button("まとめを見る") { model.openSummary(pr) }
+            Button("まとめを見る（Enter）") { model.openSummary(pr) }
         }
         if !pr.actions.isEmpty {
             Divider()
@@ -311,7 +319,7 @@ struct Footer: View {
 }
 
 /// The TUI's keys, as invisible buttons with keyboard shortcuts: j/k and
-/// arrows move, Enter runs on_select (or opens), Space opens the summary,
+/// arrows move, Enter / Space open the summary, o runs on_select (or opens),
 /// 1-4 switch tabs, Tab cycles the time filter, r refreshes. Right-click
 /// covers the TUI's `a` and `R`. In the summary, Esc / Delete / Space go back;
 /// on the inline screen only Esc does, so typing is left alone.
@@ -335,6 +343,7 @@ struct KeyCommands: View {
                 key(.upArrow) { model.moveSelection(-1) }
                 key(.return) { model.activateSelected() }
                 key(.space) { model.openSummaryForSelected() }
+                key("o") { model.runOnSelectForSelected() }
                 key("1") { model.tab = .today }
                 key("2") { model.tab = .review }
                 key("3") { model.tab = .mine }
