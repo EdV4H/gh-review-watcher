@@ -180,7 +180,7 @@ pub fn draw(f: &mut Frame, app: &App) {
                 " | {}/{} PRs | Filter: {} | Last updated: {}",
                 filtered.len(),
                 app.prs.len(),
-                app.filter.label(),
+                app.filter_label(),
                 app.last_updated
             )),
         ])
@@ -192,7 +192,7 @@ pub fn draw(f: &mut Frame, app: &App) {
             ),
             Span::raw(format!(
                 " | Filter: {} | Last updated: {}",
-                app.filter.label(),
+                app.filter_label(),
                 app.last_updated
             )),
         ])
@@ -213,6 +213,8 @@ pub fn draw(f: &mut Frame, app: &App) {
         Span::raw(":tab "),
         Span::styled("Tab", Style::default().fg(Color::Cyan)),
         Span::raw(":filter "),
+        Span::styled("s", Style::default().fg(Color::Cyan)),
+        Span::raw(":まとめあり "),
         Span::styled("a", Style::default().fg(Color::Cyan)),
         Span::raw(":actions "),
         Span::styled("R", Style::default().fg(Color::Cyan)),

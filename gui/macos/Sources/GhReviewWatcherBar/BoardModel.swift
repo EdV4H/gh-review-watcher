@@ -24,6 +24,10 @@ final class BoardModel: ObservableObject {
     @Published var filter: TimeFilter = .all {
         didSet { selected = 0 }
     }
+    /// Only PRs with a Claude summary (key `s`, like the TUI).
+    @Published var summaryOnly = false {
+        didSet { selected = 0 }
+    }
     /// Index of the highlighted row in `rows` (keyboard selection).
     @Published var selected = 0
     /// The global shortcut, or why it is not there; shown in the footer.
@@ -52,9 +56,9 @@ final class BoardModel: ObservableObject {
     var needsMeCount: Int { snapshot.count(in: .today) }
 
     /// The rows of the current tab under the time filter.
-    var rows: [Pr] { snapshot.rows(in: tab, filter: filter) }
+    var rows: [Pr] { snapshot.rows(in: tab, filter: filter, summaryOnly: summaryOnly) }
 
-    func count(in tab: Tab) -> Int { snapshot.count(in: tab, filter: filter) }
+    func count(in tab: Tab) -> Int { snapshot.count(in: tab, filter: filter, summaryOnly: summaryOnly) }
 
     func moveSelection(_ delta: Int) {
         let n = tab == .auto ? snapshot.autoActions.count : rows.count

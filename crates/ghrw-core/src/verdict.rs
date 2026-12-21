@@ -86,6 +86,12 @@ impl Verdict {
         }
     }
 
+    /// Claude finished a review (done, or done and then skipped): there is a
+    /// summary to read, for this head or an older one.
+    pub fn has_summary(&self) -> bool {
+        matches!(self.state, VerdictState::Done | VerdictState::Skipped)
+    }
+
     pub fn is_for(&self, head_sha: &str) -> bool {
         !self.reviewed_sha.is_empty() && self.reviewed_sha == head_sha
     }

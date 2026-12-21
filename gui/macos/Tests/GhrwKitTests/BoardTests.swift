@@ -26,6 +26,18 @@ final class BoardTests: XCTestCase {
         XCTAssertEqual(snap.count(in: .auto), 0)
     }
 
+    func testSummaryOnlyKeepsFinishedReviews() {
+        func with(_ n: UInt64, _ state: String?) -> Pr {
+            var p = pr(n, status: "decide", needsMe: true)
+            p.verdict = state.map { Verdict(state: $0) }
+            return p
+        }
+        let snap = Snapshot(prs: [with(1, "done"), with(2, "reviewing"), with(3, nil), with(4, "skipped")])
+        XCTAssertEqual(snap.count(in: .review), 4)
+        XCTAssertEqual(snap.rows(in: .review, summaryOnly: true).map(\.number).sorted(), [1, 4])
+        XCTAssertEqual(snap.count(in: .review, summaryOnly: true), 2)
+    }
+
     func testTimeFilterKeepsRecentAndUnreadableTimes() {
         let now = parseTime("2026-12-20T12:00:00Z")!
         let snap = Snapshot(prs: [

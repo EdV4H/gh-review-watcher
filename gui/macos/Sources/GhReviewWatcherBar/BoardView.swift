@@ -37,6 +37,10 @@ struct BoardView: View {
             .labelsHidden()
             .frame(width: 160)
             .help("更新された時間で絞る（Tab で切り替え）")
+            Toggle("まとめあり", isOn: $model.summaryOnly)
+                .toggleStyle(.button)
+                .controlSize(.small)
+                .help("Claude のまとめがある PR だけにする（s）")
             Spacer()
             if model.refreshing {
                 ProgressView().controlSize(.small)
@@ -63,7 +67,9 @@ struct BoardView: View {
             } else {
                 let rows = model.rows
                 if rows.isEmpty {
-                    Placeholder(text: model.tab == .today ? "今やることはありません" : "PR はありません", detail: nil)
+                    Placeholder(text: model.summaryOnly ? "まとめのある PR はありません"
+                                    : model.tab == .today ? "今やることはありません" : "PR はありません",
+                                detail: model.summaryOnly ? "「まとめあり」を外すと全部出ます（s）。" : nil)
                 } else {
                     ScrollViewReader { proxy in
                         ScrollView {
@@ -334,6 +340,7 @@ struct KeyCommands: View {
                 key("3") { model.tab = .mine }
                 key("4") { model.tab = .auto }
                 key(.tab) { model.filter = model.filter.next }
+                key("s") { model.summaryOnly.toggle() }
                 key("r") { model.refresh() }
             }
         }
