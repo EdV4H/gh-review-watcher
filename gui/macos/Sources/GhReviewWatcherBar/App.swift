@@ -1,44 +1,100 @@
 import AppKit
+import Combine
 import GhrwKit
 import ServiceManagement
 import SwiftUI
 
 @main
 struct GhReviewWatcherBarApp: App {
-    @StateObject private var model = BoardModel()
-
-    init() {
-        // No Dock icon, also when started with `swift run` (the bundle sets
-        // LSUIElement).
-        NSApplication.shared.setActivationPolicy(.accessory)
-    }
+    @NSApplicationDelegateAdaptor(AppDelegate.self) private var delegate
 
     var body: some Scene {
-        MenuBarExtra {
-            BoardView(model: model)
-        } label: {
-            MenuBarLabel(model: model)
-        }
-        .menuBarExtraStyle(.window)
+        // Everything lives in the status item; see AppDelegate.
+        Settings { EmptyView() }
     }
 }
 
-/// The icon in the menu bar, with the number of PRs waiting on the viewer.
-struct MenuBarLabel: View {
-    @ObservedObject var model: BoardModel
+/// The menu bar item and its popover. Not a SwiftUI `MenuBarExtra`, because
+/// that cannot be opened from code, and the global shortcut needs to.
+@MainActor
+final class AppDelegate: NSObject, NSApplicationDelegate {
+    private let model = BoardModel()
+    private var statusItem: NSStatusItem?
+    private let popover = NSPopover()
+    private var hotKey: GlobalHotKey?
+    private var watch: AnyCancellable?
 
-    var body: some View {
+    /// `defaults write io.github.edv4h.gh-review-watcher.bar hotkey "cmd+shift+p"`
+    static let hotkeyDefaultsKey = "hotkey"
+
+    func applicationDidFinishLaunching(_ notification: Notification) {
+        // No Dock icon, also when started with `swift run` (the bundle sets
+        // LSUIElement).
+        NSApp.setActivationPolicy(.accessory)
+
+        let item = NSStatusBar.system.statusItem(withLength: NSStatusItem.variableLength)
+        item.button?.target = self
+        item.button?.action = #selector(togglePopover)
+        statusItem = item
+
+        popover.behavior = .transient
+        popover.animates = false
+        let host = NSHostingController(rootView: BoardView(model: model))
+        // Let the popover follow the SwiftUI view's size.
+        host.sizingOptions = .preferredContentSize
+        popover.contentViewController = host
+
+        updateLabel()
+        // objectWillChange fires before the change; read it on the next turn.
+        watch = model.objectWillChange
+            .receive(on: RunLoop.main)
+            .sink { [weak self] _ in self?.updateLabel() }
+
+        registerHotKey()
+    }
+
+    private func registerHotKey() {
+        let text = UserDefaults.standard.string(forKey: Self.hotkeyDefaultsKey) ?? defaultHotkey
+        guard let spec = parseHotkey(text) else {
+            model.hotkeyHint = "ショートカット「\(text)」が読めません（例: ctrl+opt+p）"
+            return
+        }
+        hotKey = GlobalHotKey(spec) { [weak self] in self?.togglePopover() }
+        model.hotkeyHint = hotKey == nil
+            ? "ショートカット \(spec.display) はほかのアプリが使っています"
+            : "\(spec.display) で開閉"
+    }
+
+    @objc func togglePopover() {
+        if popover.isShown {
+            popover.performClose(nil)
+            return
+        }
+        guard let button = statusItem?.button else { return }
+        // Come to the front so the popover takes keys (j/k, Enter, ...).
+        NSApp.activate(ignoringOtherApps: true)
+        popover.show(relativeTo: button.bounds, of: button, preferredEdge: .minY)
+        popover.contentViewController?.view.window?.makeKey()
+    }
+
+    /// The icon, with the number of PRs waiting on the viewer.
+    private func updateLabel() {
+        guard let button = statusItem?.button else { return }
+        let symbol: String
+        var title = ""
         switch model.link {
         case .connected:
+            symbol = "arrow.triangle.pull"
             let n = model.needsMeCount
-            if n > 0 {
-                Label("\(n)", systemImage: "arrow.triangle.pull").labelStyle(.titleAndIcon)
-            } else {
-                Image(systemName: "arrow.triangle.pull")
-            }
+            if n > 0 { title = " \(n)" }
         default:
-            Image(systemName: "exclamationmark.arrow.triangle.2.circlepath")
+            symbol = "exclamationmark.arrow.triangle.2.circlepath"
         }
+        let image = NSImage(systemSymbolName: symbol, accessibilityDescription: "gh-review-watcher")
+        image?.isTemplate = true
+        button.image = image
+        button.imagePosition = title.isEmpty ? .imageOnly : .imageLeading
+        button.title = title
     }
 }
 

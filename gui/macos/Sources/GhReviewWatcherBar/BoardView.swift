@@ -30,7 +30,7 @@ struct BoardView: View {
             }
 
             content
-                .frame(minHeight: 120, maxHeight: 440)
+                .frame(minHeight: 120, idealHeight: 420, maxHeight: 440)
 
             Divider()
             Footer(model: model)
@@ -264,6 +264,9 @@ struct Footer: View {
                     Text("更新 \(t, style: .relative) 前")
                 }
                 Spacer()
+                if let hint = model.hotkeyHint {
+                    Text(hint).foregroundStyle(.secondary)
+                }
                 LoginItemToggle()
                 Button("取り直す") { model.refresh() }
                     .disabled(model.link == .connecting)
