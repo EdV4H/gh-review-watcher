@@ -47,13 +47,33 @@ case "$POLICY" in
 esac
 
 mkdir -p "$REVIEWS_DIR"
+# kill -9 などで片付けられずに残ったロックは、30 分たったら外す
+if [ -d "$LOCK" ] && [ -n "$(find "$LOCK" -maxdepth 0 -mmin +30 2>/dev/null)" ]; then
+  log "古いロックを外します（$LOCK）"
+  rmdir "$LOCK" 2>/dev/null || true
+fi
 if ! mkdir "$LOCK" 2>/dev/null; then
   log "別のレビューが実行中なのでやめる（$LOCK）"
   exit 0
 fi
 WORK="$(mktemp -d)"
 mkdir "$WORK/pr" # Claude の作業ディレクトリ。材料だけを置く
-trap 'rm -rf "$WORK"; rmdir "$LOCK" 2>/dev/null || true' EXIT
+STARTED=0 # 1 のあいだは判定ファイルが「レビュー中」
+cleanup() {
+  local code=$?
+  # 終わるまでに判定を書けなかったら「レビュー中」を残さない（残すとアプリで止まって見え、
+  # 次の push まで再実行もされない）。成功した道はどれも先に done を書いているので、
+  # 終了コードは見ない（daemon ごと止めたときの SIGTERM では 0 で来る）。
+  if [ "$STARTED" = 1 ] &&
+    jq -e '.state == "reviewing"' "$VERDICT" >/dev/null 2>&1; then
+    rm -f "$VERDICT"
+    log "判定を書く前に終わったので「レビュー中」を取り消しました（exit $code）"
+  fi
+  rm -rf "$WORK"
+  rmdir "$LOCK" 2>/dev/null || true
+}
+trap cleanup EXIT
+trap 'log "失敗しました（${LINENO} 行目: ${BASH_COMMAND}）"' ERR
 
 SHA="$(gh api "repos/$REPO/pulls/$NUMBER" --jq .head.sha)"
 
@@ -70,6 +90,7 @@ if [ "${FORCE:-0}" != 1 ] && [ -f "$VERDICT" ] &&
 fi
 
 jq -n --arg sha "$SHA" '{state: "reviewing", reviewed_sha: $sha}' >"$VERDICT"
+STARTED=1
 
 # --- Claude に渡す材料（読むだけ） ------------------------------------------
 gh api "repos/$REPO/pulls/$NUMBER" \
