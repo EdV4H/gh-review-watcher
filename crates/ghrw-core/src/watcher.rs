@@ -118,6 +118,10 @@ pub fn spawn_watcher(
                     "rules.toml を読み直せませんでした（前のルールのまま）: {e}"
                 ));
             }
+            warnings.extend(crate::tools::missing_tool_warnings(
+                &config,
+                &std::env::var("PATH").unwrap_or_default(),
+            ));
             let expired = rules_watch.rules.expired(Local::now().date_naive());
             if !expired.is_empty() {
                 warnings.push(format!("見直し日を過ぎたルール: {}", expired.join(", ")));

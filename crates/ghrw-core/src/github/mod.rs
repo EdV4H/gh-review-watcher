@@ -588,10 +588,10 @@ fn run_gh(args: &[&str]) -> Result<String, String> {
     let output = Command::new("gh")
         .args(args)
         .output()
-        .map_err(|e| format!("Failed to run gh: {e}"))?;
+        .map_err(|e| crate::tools::explain_gh_failure(Some(&e), ""))?;
     if !output.status.success() {
         let stderr = String::from_utf8_lossy(&output.stderr);
-        return Err(format!("gh command failed: {stderr}"));
+        return Err(crate::tools::explain_gh_failure(None, &stderr));
     }
     Ok(String::from_utf8_lossy(&output.stdout).into_owned())
 }
@@ -603,13 +603,13 @@ fn run_gh_graphql(args: &[&str]) -> Result<String, String> {
     let output = Command::new("gh")
         .args(args)
         .output()
-        .map_err(|e| format!("Failed to run gh: {e}"))?;
+        .map_err(|e| crate::tools::explain_gh_failure(Some(&e), ""))?;
     let stdout = String::from_utf8_lossy(&output.stdout).into_owned();
     if output.status.success() || has_data(&stdout) {
         return Ok(stdout);
     }
     let stderr = String::from_utf8_lossy(&output.stderr);
-    Err(format!("gh command failed: {}", stderr.trim()))
+    Err(crate::tools::explain_gh_failure(None, &stderr))
 }
 
 fn has_data(json: &str) -> bool {
