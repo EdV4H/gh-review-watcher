@@ -1,9 +1,9 @@
 //! PR model and fetching through the local `gh` CLI.
 //!
-//! One poll is one GraphQL request ([`fetch_prs`]) with four searches: review
+//! One poll ([`fetch_prs`]) runs four GraphQL searches side by side: review
 //! requests, PRs the viewer already reviewed, the viewer's own PRs, and PRs
-//! assigned to the viewer. The raw response is turned into [`PullRequest`]s by
-//! [`parse_response`], which is pure so it can be tested with fixtures.
+//! assigned to the viewer. The responses are merged into [`PullRequest`]s by
+//! `merge`, which is pure so it can be tested with fixtures.
 
 use crate::log::log;
 use crate::rules::{Policy, RuleMatch};
@@ -180,6 +180,7 @@ pub fn search_queries(login: &str) -> [(&'static str, String); 4] {
     ]
 }
 
+#[cfg(test)]
 #[derive(Debug, Deserialize)]
 struct Response {
     data: Option<Data>,
@@ -192,6 +193,7 @@ struct GqlError {
     message: String,
 }
 
+#[cfg(test)]
 #[derive(Debug, Deserialize)]
 #[serde(rename_all = "camelCase")]
 struct Data {
@@ -418,34 +420,69 @@ fn summarize_errors(errors: &[GqlError]) -> Vec<String> {
         .collect()
 }
 
-/// Turn the raw GraphQL response into PRs for `login`.
+/// One search request's response (see `prs.graphql`).
+#[derive(Debug, Deserialize)]
+struct SearchResponse {
+    data: Option<SearchData>,
+    #[serde(default)]
+    errors: Vec<GqlError>,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct SearchData {
+    rate_limit: Option<RateLimit>,
+    // Null when the search failed as a whole, next to an error.
+    #[serde(default)]
+    search: Option<SearchResult>,
+}
+
+/// What one search returned. `errors` came with data: the PRs they hit are
+/// missing (null nodes), the rest is usable.
+#[derive(Debug)]
+struct SearchPage {
+    result: Option<SearchResult>,
+    errors: Vec<GqlError>,
+    rate_limit: Option<RateLimit>,
+}
+
+fn no_data_error(errors: &[GqlError]) -> String {
+    if errors.is_empty() {
+        "GraphQL response has no data".to_string()
+    } else {
+        let msgs: Vec<&str> = errors.iter().map(|e| e.message.as_str()).collect();
+        format!("GraphQL error: {}", msgs.join("; "))
+    }
+}
+
+fn parse_search(json: &str) -> Result<SearchPage, String> {
+    let resp: SearchResponse =
+        serde_json::from_str(json).map_err(|e| format!("Failed to parse GraphQL JSON: {e}"))?;
+    let Some(data) = resp.data else {
+        return Err(no_data_error(&resp.errors));
+    };
+    Ok(SearchPage {
+        result: data.search,
+        errors: resp.errors,
+        rate_limit: data.rate_limit,
+    })
+}
+
+/// Turn the four searches into PRs for `login`.
 ///
 /// A PR found by several searches appears once. Its kind is `Mine` when the
 /// viewer wrote it, `Review` when a review is requested from the viewer or the
 /// viewer reviewed it, and `Assignee` otherwise.
-pub fn parse_response(json: &str, login: &str) -> Result<Fetched, String> {
-    let resp: Response =
-        serde_json::from_str(json).map_err(|e| format!("Failed to parse GraphQL JSON: {e}"))?;
-    let Some(data) = resp.data else {
-        let msgs: Vec<&str> = resp.errors.iter().map(|e| e.message.as_str()).collect();
-        return Err(if msgs.is_empty() {
-            "GraphQL response has no data".to_string()
-        } else {
-            format!("GraphQL error: {}", msgs.join("; "))
-        });
-    };
-    let partial_errors = summarize_errors(&resp.errors);
-
+fn merge(
+    searches: Vec<(&'static str, Option<SearchResult>)>,
+    errors: &[GqlError],
+    rate_limit: Option<RateLimit>,
+    login: &str,
+) -> Fetched {
     let mut order: Vec<(String, u64)> = Vec::new();
     let mut by_key: HashMap<(String, u64), PullRequest> = HashMap::new();
     let mut truncated = Vec::new();
 
-    let searches = [
-        ("requested", data.requested),
-        ("reviewed", data.reviewed),
-        ("mine", data.mine),
-        ("assigned", data.assigned),
-    ];
     for (name, result) in searches {
         let Some(result) = result else { continue };
         let total = result.issue_count;
@@ -485,12 +522,45 @@ pub fn parse_response(json: &str, login: &str) -> Result<Fetched, String> {
         })
         .collect();
 
-    Ok(Fetched {
+    Fetched {
         prs,
-        rate_limit: data.rate_limit,
+        rate_limit,
         truncated,
-        partial_errors,
-    })
+        partial_errors: summarize_errors(errors),
+    }
+}
+
+/// The four searches in one response (the format of `fixture.json`).
+#[cfg(test)]
+pub fn parse_response(json: &str, login: &str) -> Result<Fetched, String> {
+    let resp: Response =
+        serde_json::from_str(json).map_err(|e| format!("Failed to parse GraphQL JSON: {e}"))?;
+    let Some(data) = resp.data else {
+        return Err(no_data_error(&resp.errors));
+    };
+    let searches = vec![
+        ("requested", data.requested),
+        ("reviewed", data.reviewed),
+        ("mine", data.mine),
+        ("assigned", data.assigned),
+    ];
+    Ok(merge(searches, &resp.errors, data.rate_limit, login))
+}
+
+/// Sum the cost of several requests; the lowest remaining is the one that counts.
+fn combine_rate(a: Option<RateLimit>, b: Option<RateLimit>) -> Option<RateLimit> {
+    match (a, b) {
+        (Some(a), Some(b)) => Some(RateLimit {
+            cost: a.cost + b.cost,
+            remaining: a.remaining.min(b.remaining),
+            reset_at: if b.reset_at.is_empty() {
+                a.reset_at
+            } else {
+                b.reset_at
+            },
+        }),
+        (a, b) => a.or(b),
+    }
 }
 
 fn has_review_by(pr: &PullRequest, login: &str) -> bool {
@@ -554,23 +624,69 @@ pub fn viewer_login() -> Result<String, String> {
 }
 
 /// Fetch every PR the watcher shows, with statuses, in one GraphQL request.
+/// Results per search, tried in order: GitHub answers a query that takes too
+/// long with HTTP 502, and a smaller page is cheaper.
+const PAGE_SIZES: [u32; 3] = [30, 15, 8];
+
+fn is_timeout(err: &str) -> bool {
+    let e = err.to_ascii_lowercase();
+    e.contains("http 502") || e.contains("http 504") || e.contains("timeout")
+}
+
+/// Run one search, with smaller pages while GitHub times out.
+fn fetch_search(name: &str, q: &str) -> Result<SearchPage, String> {
+    let query = format!("query={QUERY}");
+    let q = format!("q={q}");
+    let mut last = String::new();
+    for first in PAGE_SIZES {
+        let first_arg = format!("first={first}");
+        let args = ["api", "graphql", "-f", &query, "-f", &q, "-F", &first_arg];
+        match run_gh_graphql(&args).and_then(|json| parse_search(&json)) {
+            Ok(page) => return Ok(page),
+            Err(e) if is_timeout(&e) => {
+                log(&format!(
+                    "Search '{name}' timed out with first={first}: {e}"
+                ));
+                last = e;
+            }
+            Err(e) => return Err(e),
+        }
+    }
+    Err(last)
+}
+
 /// PRs from one poll, plus warnings for PRs GitHub would not return.
+///
+/// The four searches run as separate requests, side by side. If any of them
+/// fails the whole poll fails: a partial list would make the missing PRs look
+/// removed and then new again, re-running hooks.
 pub fn fetch_prs() -> Result<(Vec<PullRequest>, Vec<String>), String> {
     let login = viewer_login()?;
-    let queries = search_queries(&login);
-    let mut args: Vec<String> = vec![
-        "api".into(),
-        "graphql".into(),
-        "-f".into(),
-        format!("query={QUERY}"),
-    ];
-    for (name, q) in &queries {
-        args.push("-f".into());
-        args.push(format!("{name}={q}"));
+    let handles: Vec<_> = search_queries(&login)
+        .into_iter()
+        .map(|(name, q)| (name, std::thread::spawn(move || fetch_search(name, &q))))
+        .collect();
+    let mut searches = Vec::new();
+    let mut errors = Vec::new();
+    let mut failed = Vec::new();
+    let mut rate_limit = None;
+    for (name, handle) in handles {
+        let page = handle
+            .join()
+            .unwrap_or_else(|_| Err("search thread panicked".to_string()));
+        match page {
+            Ok(page) => {
+                errors.extend(page.errors);
+                rate_limit = combine_rate(rate_limit, page.rate_limit);
+                searches.push((name, page.result));
+            }
+            Err(e) => failed.push(format!("{name}: {e}")),
+        }
     }
-    let argv: Vec<&str> = args.iter().map(String::as_str).collect();
-    let json = run_gh_graphql(&argv)?;
-    let fetched = parse_response(&json, &login)?;
+    if !failed.is_empty() {
+        return Err(failed.join(" / "));
+    }
+    let fetched = merge(searches, &errors, rate_limit, &login);
     if let Some(rl) = &fetched.rate_limit {
         log(&format!(
             "GraphQL cost={} remaining={} reset={}",
@@ -579,7 +695,7 @@ pub fn fetch_prs() -> Result<(Vec<PullRequest>, Vec<String>), String> {
     }
     for (name, total) in &fetched.truncated {
         log(&format!(
-            "Search '{name}' matched {total} PRs; only the 50 most recently updated are shown"
+            "Search '{name}' matched {total} PRs; only the most recently updated page is shown"
         ));
     }
     for e in &fetched.partial_errors {
@@ -690,6 +806,53 @@ mod tests {
         assert!(has_data(json));
         assert!(!has_data(r#"{"data":null,"errors":[]}"#));
         assert!(!has_data("not json"));
+    }
+
+    #[test]
+    fn single_search_responses_merge_like_the_combined_one() {
+        let page = |n: u64, cost: u32| {
+            format!(
+                r#"{{"data":{{"rateLimit":{{"cost":{cost},"remaining":{},"resetAt":"r"}},
+                "search":{{"issueCount":1,"nodes":[{{"number":{n},"title":"t","url":"u",
+                "updatedAt":"2026-12-20T00:00:00Z","author":{{"login":"a"}},
+                "repository":{{"nameWithOwner":"o/r"}}}}]}}}}}}"#,
+                5000 - cost
+            )
+        };
+        let requested = parse_search(&page(1, 1)).unwrap();
+        let assigned = parse_search(&page(1, 2)).unwrap();
+        let rate = combine_rate(requested.rate_limit, assigned.rate_limit).unwrap();
+        assert_eq!((rate.cost, rate.remaining), (3, 4998));
+        let f = merge(
+            vec![
+                ("requested", requested.result),
+                ("reviewed", None),
+                (
+                    "mine",
+                    parse_search(r#"{"data":{"search":null}}"#).unwrap().result,
+                ),
+                ("assigned", assigned.result),
+            ],
+            &[],
+            None,
+            "me",
+        );
+        assert_eq!(f.prs.len(), 1);
+        assert!(f.prs[0].review_requested && f.prs[0].assigned);
+        assert!(
+            parse_search(r#"{"data":null,"errors":[{"message":"boom"}]}"#)
+                .unwrap_err()
+                .contains("boom")
+        );
+    }
+
+    #[test]
+    fn timeouts_are_recognized() {
+        assert!(is_timeout("gh command failed: gh: HTTP 502"));
+        assert!(is_timeout("GraphQL error: Something went wrong while executing your query. This may be the result of a timeout"));
+        assert!(!is_timeout(
+            "gh command failed: gh: HTTP 401: Bad credentials"
+        ));
     }
 
     #[test]
