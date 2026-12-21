@@ -33,8 +33,11 @@ pub enum WatcherEvent {
 }
 
 /// Fetch, then apply rules and verdicts and decide final statuses.
-pub fn poll_once(rules: &rules::Rules, reviews_dir: &Path) -> Result<Vec<PullRequest>, String> {
-    let mut prs = github::fetch_prs()?;
+pub fn poll_once(
+    rules: &rules::Rules,
+    reviews_dir: &Path,
+) -> Result<(Vec<PullRequest>, Vec<String>), String> {
+    let (mut prs, partial_errors) = github::fetch_prs()?;
     let login = github::viewer_login()?;
     rules.apply(&mut prs, Local::now().date_naive());
     for pr in &mut prs {
@@ -43,7 +46,7 @@ pub fn poll_once(rules: &rules::Rules, reviews_dir: &Path) -> Result<Vec<PullReq
         }
         pr.status = status::classify(pr, &login);
     }
-    Ok(prs)
+    Ok((prs, partial_errors))
 }
 
 /// Run a group of hooks on a background thread, in order, without blocking polling.
@@ -107,7 +110,13 @@ pub fn spawn_watcher(
             let fetched =
                 tokio::task::block_in_place(|| poll_once(&rules_watch.rules, &reviews_dir));
             match fetched {
-                Ok(prs) => {
+                Ok((prs, partial_errors)) => {
+                    log(&format!(
+                        "Polled {} PRs ({} partial errors)",
+                        prs.len(),
+                        partial_errors.len()
+                    ));
+                    warnings.extend(partial_errors);
                     let plan = state.observe(&prs, &config);
                     if let Some(store) = store.as_mut() {
                         if let Err(e) = store.save(&state) {
@@ -132,6 +141,7 @@ pub fn spawn_watcher(
                     }));
                 }
                 Err(e) => {
+                    log(&format!("Poll failed: {e}"));
                     let _ = tx.send(WatcherEvent::Error(e));
                 }
             }
