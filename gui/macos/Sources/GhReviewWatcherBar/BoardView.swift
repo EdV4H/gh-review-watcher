@@ -138,6 +138,11 @@ struct PrRow: View {
                 .lineLimit(1)
             }
             Spacer(minLength: 0)
+            if pr.isRunning {
+                ProgressView()
+                    .controlSize(.small)
+                    .help("実行中: \(pr.running.map { $0 == Pr.submitReview ? "レビューの送信" : $0 }.joined(separator: "、"))")
+            }
             if pr.autoMerge != nil {
                 Text("自動マージ")
                     .font(.caption2.weight(.semibold))
@@ -200,6 +205,7 @@ struct PrRow: View {
                 Button(name == pr.recommendedAction ? "\(name)（おすすめ）" : name) {
                     model.run(action: name, on: pr)
                 }
+                .disabled(pr.isRunning)
             }
         }
         if pr.kind != "mine" {

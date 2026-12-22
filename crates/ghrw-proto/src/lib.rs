@@ -58,7 +58,14 @@ pub struct Pr {
     /// is on for this PR.
     #[serde(default)]
     pub auto_merge: Option<String>,
+    /// Names of the `[[actions]]` (or [`SUBMIT_REVIEW`]) the daemon is
+    /// running on this PR right now, for a loading state.
+    #[serde(default)]
+    pub running: Vec<String>,
 }
+
+/// The name [`Pr::running`] uses while `[submit_review]` runs.
+pub const SUBMIT_REVIEW: &str = "[submit_review]";
 
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 pub struct RuleRef {
@@ -343,6 +350,7 @@ mod tests {
             actions: vec!["Approve".into(), "まとめコメント".into()],
             recommended_action: Some("まとめコメント".into()),
             auto_merge: Some("SQUASH".into()),
+            running: vec!["Approve".into()],
         };
         let assigned = Pr {
             repo: "acme/web".into(),

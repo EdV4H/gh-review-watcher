@@ -75,7 +75,70 @@ fn restrict_permissions(path: &Path) {
 #[derive(Default)]
 struct Shared {
     snapshot_line: Option<String>,
-    prs: Vec<PullRequest>,
+    /// The last poll, to rebuild the snapshot when `running` changes.
+    last: Snapshot,
+    polled_at: String,
+    /// Actions running now: (repo, number, action name).
+    running: Vec<RunningKey>,
+}
+
+type RunningKey = (String, u64, String);
+
+impl Shared {
+    fn prs(&self) -> &[PullRequest] {
+        &self.last.prs
+    }
+
+    /// Re-encode the snapshot (after a poll or a change in `running`).
+    fn rebuild(&mut self, config: &Config) -> Option<String> {
+        if self.polled_at.is_empty() {
+            return None;
+        }
+        let msg = snapshot_msg(&self.last, config, &self.running, &self.polled_at);
+        let line = proto::encode(&msg);
+        self.snapshot_line = Some(line.clone());
+        Some(line)
+    }
+}
+
+/// Mark an action as running (`on`) or done, and tell every client.
+/// Starting one that already runs returns false.
+fn set_running(
+    shared: &mut Shared,
+    config: &Config,
+    bcast: &broadcast::Sender<String>,
+    key: &RunningKey,
+    on: bool,
+) -> bool {
+    let present = shared.running.contains(key);
+    if on == present {
+        return !on;
+    }
+    if on {
+        shared.running.push(key.clone());
+    } else {
+        shared.running.retain(|k| k != key);
+    }
+    if let Some(line) = shared.rebuild(config) {
+        let _ = bcast.send(line);
+    }
+    true
+}
+
+/// The `done` callback for a running action: clear the loading state, then
+/// poll again so the result shows.
+fn finish_running(ctx: &ClientCtx, key: RunningKey) -> impl FnOnce() + Send + 'static {
+    let shared = ctx.shared.clone();
+    let config = ctx.config.clone();
+    let bcast = ctx.bcast_tx.clone();
+    let refresh = ghrw_core::watcher::refresh_after_action(ctx.refresh.clone());
+    move || {
+        {
+            let mut s = shared.lock().unwrap();
+            set_running(&mut s, &config, &bcast, &key, false);
+        }
+        refresh();
+    }
 }
 
 /// Serve clients on `listener`, broadcasting what `events` delivers.
@@ -98,6 +161,7 @@ pub async fn serve(
                     let ctx = ClientCtx {
                         shared: shared.clone(),
                         bcast: bcast.subscribe(),
+                        bcast_tx: bcast.clone(),
                         refresh: refresh.clone(),
                         config: config.clone(),
                     };
@@ -132,13 +196,13 @@ fn on_watcher_event(
                     event: Box::new(event),
                 }));
             }
-            let msg = snapshot_msg(&snap, config);
-            let line = proto::encode(&msg);
             let mut s = shared.lock().unwrap();
-            s.snapshot_line = Some(line.clone());
-            s.prs = snap.prs;
+            s.last = snap;
+            s.polled_at = Utc::now().to_rfc3339();
             // The snapshot goes first so clients see the state the events refer to.
-            lines.insert(0, line);
+            if let Some(line) = s.rebuild(config) {
+                lines.insert(0, line);
+            }
             lines
         }
     }
@@ -182,7 +246,12 @@ fn recommended(pr: &PullRequest, usable: &[&ActionCommand]) -> Option<String> {
         .map(|a| a.name.clone())
 }
 
-fn snapshot_msg(snap: &Snapshot, config: &Config) -> ServerMsg {
+fn snapshot_msg(
+    snap: &Snapshot,
+    config: &Config,
+    running: &[RunningKey],
+    polled_at: &str,
+) -> ServerMsg {
     ServerMsg::Snapshot {
         prs: snap
             .prs
@@ -197,12 +266,17 @@ fn snapshot_msg(snap: &Snapshot, config: &Config) -> ServerMsg {
                     .collect();
                 w.recommended_action = recommended(pr, &usable);
                 w.actions = usable.iter().map(|a| a.name.clone()).collect();
+                w.running = running
+                    .iter()
+                    .filter(|(r, n, _)| r == pr.repo() && *n == pr.number)
+                    .map(|(_, _, name)| name.clone())
+                    .collect();
                 w
             })
             .collect(),
         warnings: snap.warnings.clone(),
         auto_actions: snap.auto_actions.iter().map(wire::action_to_wire).collect(),
-        polled_at: Utc::now().to_rfc3339(),
+        polled_at: polled_at.to_string(),
         actions: config.actions.iter().map(|a| a.name.clone()).collect(),
         has_on_select: config.on_select.is_some(),
         has_submit_review: config.submit_review.is_some(),
@@ -246,6 +320,7 @@ fn events_of(
 struct ClientCtx {
     shared: Arc<Mutex<Shared>>,
     bcast: broadcast::Receiver<String>,
+    bcast_tx: broadcast::Sender<String>,
     refresh: mpsc::UnboundedSender<()>,
     config: Arc<Config>,
 }
@@ -324,19 +399,24 @@ fn handle_request(msg: ClientMsg, ctx: &ClientCtx) -> ServerMsg {
             let Some(act) = ctx.config.actions.iter().find(|a| a.name == name) else {
                 return ack(false, format!("no action named '{name}'"));
             };
-            let shared = ctx.shared.lock().unwrap();
+            let mut shared = ctx.shared.lock().unwrap();
             let Some(pr) = shared
-                .prs
+                .prs()
                 .iter()
                 .find(|p| p.repo() == repo && p.number == number)
+                .cloned()
             else {
                 return ack(false, format!("{repo}#{number} is not in the list"));
             };
-            action::run_command_then(
-                &act.command,
-                pr,
-                ghrw_core::watcher::refresh_after_action(ctx.refresh.clone()),
-            );
+            let key = (repo.clone(), number, name.clone());
+            if !set_running(&mut shared, &ctx.config, &ctx.bcast_tx, &key, true) {
+                return ack(
+                    false,
+                    format!("'{name}' is already running on {repo}#{number}"),
+                );
+            }
+            drop(shared);
+            action::run_command_then(&act.command, &pr, finish_running(ctx, key));
             ack(true, format!("started '{name}' on {repo}#{number}"))
         }
         ClientMsg::Select { repo, number } => {
@@ -345,7 +425,7 @@ fn handle_request(msg: ClientMsg, ctx: &ClientCtx) -> ServerMsg {
             };
             let shared = ctx.shared.lock().unwrap();
             let Some(pr) = shared
-                .prs
+                .prs()
                 .iter()
                 .find(|p| p.repo() == repo && p.number == number)
             else {
@@ -365,20 +445,29 @@ fn handle_request(msg: ClientMsg, ctx: &ClientCtx) -> ServerMsg {
             if let Err(why) = check_review(&review) {
                 return ack(false, why);
             }
-            let shared = ctx.shared.lock().unwrap();
+            let mut shared = ctx.shared.lock().unwrap();
             let Some(pr) = shared
-                .prs
+                .prs()
                 .iter()
                 .find(|p| p.repo() == repo && p.number == number)
+                .cloned()
             else {
                 return ack(false, format!("{repo}#{number} is not in the list"));
             };
+            let key = (repo.clone(), number, proto::SUBMIT_REVIEW.to_string());
+            if !set_running(&mut shared, &ctx.config, &ctx.bcast_tx, &key, true) {
+                return ack(
+                    false,
+                    format!("a review is already being sent on {repo}#{number}"),
+                );
+            }
+            drop(shared);
             let input = proto::encode(&review);
             action::run_command_with_input_then(
                 &submit.command,
-                pr,
+                &pr,
                 input,
-                ghrw_core::watcher::refresh_after_action(ctx.refresh.clone()),
+                finish_running(ctx, key),
             );
             ack(
                 true,

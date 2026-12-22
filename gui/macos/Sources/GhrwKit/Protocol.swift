@@ -168,6 +168,13 @@ public struct Pr: Codable, Hashable, Identifiable {
     public var recommendedAction: String?
     /// Merge method (`MERGE`, `SQUASH`, `REBASE`) when GitHub's auto-merge is on.
     public var autoMerge: String?
+    /// `[[actions]]` (or `Pr.submitReview`) the daemon is running on this PR.
+    public var running: [String]
+
+    /// What `running` holds while `[submit_review]` sends a review.
+    public static let submitReview = "[submit_review]"
+
+    public var isRunning: Bool { !running.isEmpty }
 
     public var id: String { "\(repo)#\(number)" }
 
@@ -184,7 +191,7 @@ public struct Pr: Codable, Hashable, Identifiable {
         needsMe: Bool = false, reviewRequested: Bool = false, assigned: Bool = false,
         headSha: String = "", policy: String? = nil, policyLabel: String? = nil,
         rule: RuleRef? = nil, verdict: Verdict? = nil, actions: [String] = [],
-        recommendedAction: String? = nil, autoMerge: String? = nil
+        recommendedAction: String? = nil, autoMerge: String? = nil, running: [String] = []
     ) {
         self.repo = repo
         self.number = number
@@ -207,6 +214,7 @@ public struct Pr: Codable, Hashable, Identifiable {
         self.actions = actions
         self.recommendedAction = recommendedAction
         self.autoMerge = autoMerge
+        self.running = running
     }
 
     enum CodingKeys: String, CodingKey {
@@ -223,6 +231,7 @@ public struct Pr: Codable, Hashable, Identifiable {
         case rule, verdict, actions
         case recommendedAction = "recommended_action"
         case autoMerge = "auto_merge"
+        case running
     }
 
     public init(from decoder: Decoder) throws {
@@ -249,6 +258,7 @@ public struct Pr: Codable, Hashable, Identifiable {
         actions = try c.decodeIfPresent([String].self, forKey: .actions) ?? []
         recommendedAction = try c.decodeIfPresent(String.self, forKey: .recommendedAction)
         autoMerge = try c.decodeIfPresent(String.self, forKey: .autoMerge)
+        running = try c.decodeIfPresent([String].self, forKey: .running) ?? []
     }
 }
 

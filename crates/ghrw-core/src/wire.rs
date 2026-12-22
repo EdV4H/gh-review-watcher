@@ -44,6 +44,7 @@ pub fn pr_to_wire(pr: &PullRequest) -> proto::Pr {
         actions: Vec::new(),
         recommended_action: None,
         auto_merge: pr.detail.auto_merge.clone(),
+        running: Vec::new(),
     }
 }
 
