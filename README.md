@@ -375,3 +375,7 @@ swift test --package-path gui/macos     # メニューバーアプリ（macOS �
 ## 前提条件
 
 - [GitHub CLI (`gh`)](https://cli.github.com/) がインストール・認証済みであること
+
+## ライセンス
+
+[MIT](LICENSE)

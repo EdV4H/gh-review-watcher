@@ -5,6 +5,7 @@ members = ["crates/ghrw-proto", "crates/ghrw-core", "crates/ghrw-daemon", "crate
 [workspace.package]
 version = "0.1.0"
 edition = "2021"
+license = "MIT"
 
 [workspace.dependencies]
 ghrw-proto = { path = "crates/ghrw-proto" }

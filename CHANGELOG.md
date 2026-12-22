@@ -6,7 +6,7 @@
 
 ## [Unreleased]
 
-## [0.1.0]
+## [0.1.0] - 2026-12-23
 
 最初のリリースです。
 
@@ -25,3 +25,4 @@
 ### 配布について
 
 - アプリは Apple の公証を受けていません。初回は `xattr -dr com.apple.quarantine /Applications/GhReviewWatcherBar.app` か、システム設定の「このまま開く」で許可してください（README の「インストール」）
+- ライセンスは MIT です

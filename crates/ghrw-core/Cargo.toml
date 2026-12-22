@@ -3,6 +3,7 @@ name = "ghrw-core"
 description = "UI-independent core of gh-review-watcher: fetching PRs, config, hooks and poll diffing"
 version.workspace = true
 edition.workspace = true
+license.workspace = true
 
 [dependencies]
 ghrw-proto.workspace = true
