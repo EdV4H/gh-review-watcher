@@ -52,6 +52,9 @@ rm -rf "$app"
 mkdir -p "$app/Contents/MacOS"
 cp "$bin" "$app/Contents/MacOS/$name"
 
+mkdir -p "$app/Contents/Resources"
+find "$root" -maxdepth 1 -name 'LICENSE*' -exec cp {} "$app/Contents/Resources/" \;
+
 if [ -n "$daemon_bin" ]; then
   cp "$daemon_bin" "$app/Contents/MacOS/gh-review-watcher"
 

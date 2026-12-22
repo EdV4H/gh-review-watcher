@@ -129,7 +129,8 @@ jobs:
           mkdir -p "dist/$cli"
           cp dist/gh-review-watcher README.md "dist/$cli/"
           cp -R examples "dist/$cli/"
-          [ -f LICENSE ] && cp LICENSE* "dist/$cli/" || true
+          # LICENSE, or LICENSE-MIT and LICENSE-APACHE.
+          find . -maxdepth 1 -name 'LICENSE*' -exec cp {} "dist/$cli/" \;
           tar -C dist -czf "dist/$cli.tar.gz" "$cli"
           (cd dist && shasum -a 256 *.zip *.tar.gz > SHA256SUMS-macos.txt)
           cat dist/SHA256SUMS-macos.txt
@@ -157,7 +158,8 @@ jobs:
           mkdir -p "dist/$cli"
           cp target/release/gh-review-watcher README.md "dist/$cli/"
           cp -R examples "dist/$cli/"
-          [ -f LICENSE ] && cp LICENSE* "dist/$cli/" || true
+          # LICENSE, or LICENSE-MIT and LICENSE-APACHE.
+          find . -maxdepth 1 -name 'LICENSE*' -exec cp {} "dist/$cli/" \;
           tar -C dist -czf "dist/$cli.tar.gz" "$cli"
           (cd dist && sha256sum *.tar.gz > SHA256SUMS-linux.txt)
       - uses: actions/upload-artifact@v4

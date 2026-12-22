@@ -1,6 +1,8 @@
 # gh-review-watcher
 
-GitHub上の自分に関係するPR（レビュー依頼・レビュー済み・自分のPR・アサイン）をポーリングで監視し、状態ごとに見せるTUIアプリ。
+GitHub上の自分に関係するPR（レビュー依頼・レビュー済み・自分のPR・アサイン）をポーリングで監視し、状態ごとに見せる macOS メニューバーアプリと TUI。Claude Code にレビューのまとめを作らせ、それを見て判定を送ることもできる。
+
+すぐ使うなら [インストール](#インストール) へ。
 
 ## 機能
 
@@ -16,7 +18,7 @@ GitHub上の自分に関係するPR（レビュー依頼・レビュー済み・
 - Enter押下で選択PRに対するアクション実行
 - 時間ベースのフィルタ（All / 24h / 7d）でアクティブなPRに絞り込み
 - リフレッシュ中のインジケーター表示
-- `gh-review-watcher daemon` で常駐させ、TUI（や今後の GUI）はそこにつなぐだけにできる
+- `gh-review-watcher daemon` で常駐させ、TUI とメニューバーアプリはそこにつなぐだけにできる
 
 ## キーバインド
 
@@ -320,6 +322,8 @@ xattr -dr com.apple.quarantine /Applications/GhReviewWatcherBar.app
 開いたあとは、一覧の下の「daemon を動かす」が入っていれば daemon も常駐します（上の「メニューバーアプリ」）。事前に `gh auth login` を済ませ、まとめや自動レビューを使うなら Claude Code（`claude`）と `jq` も入れておいてください。足りないものはアプリの一覧の下に出ます。
 
 設定は `~/.config/gh-review-watcher/config.toml` と `rules.toml` です。例は [examples/](examples/) にあります（Releases の CLI の tar にも入っています）。
+
+新しい版に上げるときは、アプリを終了してから .app を入れ替えて `xattr` をもう一度実行し、開いたら「daemon を動かす」を一度外して入れ直してください（入れ直すまでは前の版の daemon が動き続けます）。
 
 ### GitHub Releases（CLI / TUI / daemon だけ）
 
