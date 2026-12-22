@@ -129,10 +129,32 @@ jobs:
           mkdir -p "dist/$cli"
           cp dist/gh-review-watcher README.md "dist/$cli/"
           cp -R examples "dist/$cli/"
-          [ -f LICENSE ] && cp LICENSE* "dist/$cli/" || true
+          # LICENSE, or LICENSE-MIT and LICENSE-APACHE.
+          find . -maxdepth 1 -name 'LICENSE*' -exec cp {} "dist/$cli/" \;
           tar -C dist -czf "dist/$cli.tar.gz" "$cli"
           (cd dist && shasum -a 256 *.zip *.tar.gz > SHA256SUMS-macos.txt)
           cat dist/SHA256SUMS-macos.txt
+      # Unpack what people download and check it, before anything is published.
+      - name: Check the packages
+        run: |
+          (cd dist && shasum -a 256 -c SHA256SUMS-macos.txt)
+          out="$RUNNER_TEMP/check"
+          mkdir -p "$out"
+          ditto -x -k "dist/GhReviewWatcherBar-$VERSION.zip" "$out"
+          app="$out/GhReviewWatcherBar.app"
+          codesign --verify --deep --strict "$app"
+          test "$(plutil -extract CFBundleShortVersionString raw "$app/Contents/Info.plist")" = "$VERSION"
+          lipo "$app/Contents/MacOS/GhReviewWatcherBar" -verify_arch arm64 x86_64
+          lipo "$app/Contents/MacOS/gh-review-watcher" -verify_arch arm64 x86_64
+          "$app/Contents/MacOS/gh-review-watcher" --help > /dev/null
+          test -s "$app/Contents/Resources/LICENSE"
+          plutil -lint "$app/Contents/Library/LaunchAgents/"*.plist
+          for s in auto-review submit-review auto-merge; do test -x "$app/Contents/Resources/scripts/$s"; done
+          cli="gh-review-watcher-$VERSION-macos-universal"
+          tar -C "$out" -xzf "dist/$cli.tar.gz"
+          "$out/$cli/gh-review-watcher" --help > /dev/null
+          test -s "$out/$cli/LICENSE" && test -s "$out/$cli/examples/config.toml"
+          (cd "$out" && find . -type f | sort)
       - uses: actions/upload-artifact@v4
         with:
           name: macos
@@ -157,9 +179,19 @@ jobs:
           mkdir -p "dist/$cli"
           cp target/release/gh-review-watcher README.md "dist/$cli/"
           cp -R examples "dist/$cli/"
-          [ -f LICENSE ] && cp LICENSE* "dist/$cli/" || true
+          # LICENSE, or LICENSE-MIT and LICENSE-APACHE.
+          find . -maxdepth 1 -name 'LICENSE*' -exec cp {} "dist/$cli/" \;
           tar -C dist -czf "dist/$cli.tar.gz" "$cli"
           (cd dist && sha256sum *.tar.gz > SHA256SUMS-linux.txt)
+      - name: Check the package
+        run: |
+          (cd dist && sha256sum -c SHA256SUMS-linux.txt)
+          cli="gh-review-watcher-$VERSION-linux-x86_64"
+          mkdir -p "$RUNNER_TEMP/check"
+          tar -C "$RUNNER_TEMP/check" -xzf "dist/$cli.tar.gz"
+          "$RUNNER_TEMP/check/$cli/gh-review-watcher" --help > /dev/null
+          test -s "$RUNNER_TEMP/check/$cli/LICENSE"
+          test -s "$RUNNER_TEMP/check/$cli/examples/config.toml"
       - uses: actions/upload-artifact@v4
         with:
           name: linux

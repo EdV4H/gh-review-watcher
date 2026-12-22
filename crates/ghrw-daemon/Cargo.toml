@@ -3,6 +3,7 @@ name = "ghrw-daemon"
 description = "gh-review-watcher daemon: polls, runs hooks once, and serves clients over a Unix socket"
 version.workspace = true
 edition.workspace = true
+license.workspace = true
 
 [dependencies]
 ghrw-core.workspace = true

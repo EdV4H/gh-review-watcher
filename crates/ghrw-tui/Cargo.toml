@@ -3,6 +3,7 @@ name = "ghrw-tui"
 description = "Terminal UI for gh-review-watcher"
 version.workspace = true
 edition.workspace = true
+license.workspace = true
 
 [[bin]]
 name = "gh-review-watcher"

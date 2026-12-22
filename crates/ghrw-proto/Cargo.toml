@@ -3,6 +3,7 @@ name = "ghrw-proto"
 description = "Messages between the gh-review-watcher daemon and its clients (TUI, GUI)"
 version.workspace = true
 edition.workspace = true
+license.workspace = true
 
 [dependencies]
 serde.workspace = true
