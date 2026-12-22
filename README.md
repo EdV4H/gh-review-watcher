@@ -303,6 +303,27 @@ cargo が mise 管理なら `mise exec rust@stable -- gui/macos/scripts/bundle.s
 
 ## インストール
 
+### GitHub Releases（macOS のメニューバーアプリ）
+
+[Releases](https://github.com/EdV4H/gh-review-watcher/releases) の `GhReviewWatcherBar-<版>.zip` を落として展開し、`GhReviewWatcherBar.app` を「アプリケーション」に入れます。中に daemon と examples/scripts のスクリプトが入っています（Apple Silicon / Intel 両対応）。
+
+このアプリは Apple の公証を受けていない（アドホック署名）ので、そのままだと macOS が開くのを止めます。次のどちらかで許可してください。
+
+```bash
+# ダウンロードの印（quarantine）を外す。中の daemon やスクリプトもこれで動く
+xattr -dr com.apple.quarantine /Applications/GhReviewWatcherBar.app
+```
+
+または、一度開こうとして止められたあと、システム設定 › プライバシーとセキュリティ の下の「このまま開く」を押します。
+
+開いたあとは、一覧の下の「daemon を動かす」が入っていれば daemon も常駐します（上の「メニューバーアプリ」）。事前に `gh auth login` を済ませ、まとめや自動レビューを使うなら Claude Code（`claude`）と `jq` も入れておいてください。足りないものはアプリの一覧の下に出ます。
+
+設定は `~/.config/gh-review-watcher/config.toml` と `rules.toml` です。例は [examples/](examples/) にあります（Releases の CLI の tar にも入っています）。
+
+### GitHub Releases（CLI / TUI / daemon だけ）
+
+`gh-review-watcher-<版>-macos-universal.tar.gz` か `-linux-x86_64.tar.gz` を展開して、`gh-review-watcher` を PATH の通った場所に置きます。macOS では上と同じく `xattr -d com.apple.quarantine gh-review-watcher` が要ります。
+
 ### Nix Flake
 
 ```nix
