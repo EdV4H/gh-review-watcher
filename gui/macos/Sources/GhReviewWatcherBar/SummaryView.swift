@@ -55,15 +55,27 @@ struct SummaryView: View {
                     .font(.caption)
                     .foregroundStyle(.orange)
             }
+            if pr.isRunning {
+                HStack(spacing: 6) {
+                    ProgressView().controlSize(.small)
+                    Text(runningText).font(.caption).foregroundStyle(.secondary)
+                }
+            }
             if canInline {
                 Button { model.inlineMode = true } label: {
                     Text("指摘を選んでインラインコメントで送る…").frame(maxWidth: .infinity)
                 }
                 .buttonStyle(.bordered)
                 .help("指摘ごとに該当行へコメントします。文面は送る前に直せます")
+                .disabled(pr.isRunning)
             }
             Buttons(pr: pr, model: model)
         }
+    }
+
+    private var runningText: String {
+        let names = pr.running.map { $0 == Pr.submitReview ? "レビューの送信" : "「\($0)」" }
+        return "\(names.joined(separator: "、"))を実行中… 終わると自動で更新されます"
     }
 
     private var meta: String {
@@ -251,11 +263,19 @@ private struct Buttons: View {
                     }
                 }
             }
+            // One thing at a time per PR: the rest wait until it ends.
+            .disabled(pr.isRunning)
         }
     }
 
     private func label(_ name: String) -> some View {
-        Text(name).lineLimit(1).frame(maxWidth: .infinity)
+        HStack(spacing: 4) {
+            if pr.running.contains(name) {
+                ProgressView().controlSize(.small)
+            }
+            Text(name).lineLimit(1)
+        }
+        .frame(maxWidth: .infinity)
     }
 }
 
@@ -316,10 +336,15 @@ private struct InlineView: View {
                 Button {
                     model.sendInline(pr, verdict)
                 } label: {
-                    Text("送る（\(draft.review(findings: verdict.findings).comments.count) 件）")
+                    HStack(spacing: 4) {
+                        if pr.running.contains(Pr.submitReview) {
+                            ProgressView().controlSize(.small)
+                        }
+                        Text("送る（\(draft.review(findings: verdict.findings).comments.count) 件）")
+                    }
                 }
                 .buttonStyle(.borderedProminent)
-                .disabled(pr.summaryIsStale || !draft.canSend(findings: verdict.findings))
+                .disabled(pr.isRunning || pr.summaryIsStale || !draft.canSend(findings: verdict.findings))
             }
         }
     }

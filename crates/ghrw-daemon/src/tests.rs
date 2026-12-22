@@ -70,6 +70,17 @@ impl Client {
         }
     }
 
+    /// The next reply, skipping snapshots broadcast meanwhile (a running
+    /// action re-sends the snapshot when it starts and ends).
+    async fn recv_ack(&mut self) -> ServerMsg {
+        loop {
+            match self.recv().await {
+                ServerMsg::Snapshot { .. } => continue,
+                other => return other,
+            }
+        }
+    }
+
     async fn recv(&mut self) -> ServerMsg {
         let line = timeout(Duration::from_secs(5), self.lines.next_line())
             .await
@@ -199,7 +210,10 @@ async fn requests_are_acknowledged() {
     c.recv().await; // snapshot
 
     c.send(&ClientMsg::Refresh).await;
-    assert!(matches!(c.recv().await, ServerMsg::Ack { ok: true, .. }));
+    assert!(matches!(
+        c.recv_ack().await,
+        ServerMsg::Ack { ok: true, .. }
+    ));
     timeout(Duration::from_secs(5), h.refreshes.recv())
         .await
         .unwrap()
@@ -211,7 +225,7 @@ async fn requests_are_acknowledged() {
         action: "noop".into(),
     })
     .await;
-    match c.recv().await {
+    match c.recv_ack().await {
         ServerMsg::Ack { ok, message } => {
             assert!(ok && message.starts_with("started "), "{message}")
         }
@@ -229,7 +243,10 @@ async fn requests_are_acknowledged() {
         action: "noop".into(),
     })
     .await;
-    assert!(matches!(c.recv().await, ServerMsg::Ack { ok: false, .. }));
+    assert!(matches!(
+        c.recv_ack().await,
+        ServerMsg::Ack { ok: false, .. }
+    ));
 
     c.send(&ClientMsg::AddRule {
         target: proto::RuleTarget::Author("x".into()),
@@ -237,7 +254,7 @@ async fn requests_are_acknowledged() {
         review_by: None,
     })
     .await;
-    match c.recv().await {
+    match c.recv_ack().await {
         ServerMsg::Ack { ok, message } => assert!(!ok && message.contains("autopilot")),
         other => panic!("{other:?}"),
     }
@@ -248,13 +265,16 @@ async fn requests_are_acknowledged() {
         number: 3,
     })
     .await;
-    match c.recv().await {
+    match c.recv_ack().await {
         ServerMsg::Ack { ok, message } => assert!(!ok && message.contains("on_select")),
         other => panic!("{other:?}"),
     }
 
     c.write.write_all(b"not json\n").await.unwrap();
-    assert!(matches!(c.recv().await, ServerMsg::Ack { ok: false, .. }));
+    assert!(matches!(
+        c.recv_ack().await,
+        ServerMsg::Ack { ok: false, .. }
+    ));
 }
 
 #[tokio::test]
@@ -301,7 +321,7 @@ async fn submit_review_pipes_the_draft_to_the_command() {
         review: bad,
     })
     .await;
-    match c.recv().await {
+    match c.recv_ack().await {
         ServerMsg::Ack { ok, message } => assert!(!ok && message.contains("DISMISS")),
         other => panic!("{other:?}"),
     }
@@ -315,7 +335,10 @@ async fn submit_review_pipes_the_draft_to_the_command() {
         review: empty,
     })
     .await;
-    assert!(matches!(c.recv().await, ServerMsg::Ack { ok: false, .. }));
+    assert!(matches!(
+        c.recv_ack().await,
+        ServerMsg::Ack { ok: false, .. }
+    ));
 
     c.send(&ClientMsg::SubmitReview {
         repo: "o/r".into(),
@@ -323,7 +346,7 @@ async fn submit_review_pipes_the_draft_to_the_command() {
         review: draft.clone(),
     })
     .await;
-    match c.recv().await {
+    match c.recv_ack().await {
         ServerMsg::Ack { ok, message } => assert!(ok, "{message}"),
         other => panic!("{other:?}"),
     }
@@ -365,7 +388,10 @@ async fn select_runs_on_select() {
         number: 3,
     })
     .await;
-    assert!(matches!(c.recv().await, ServerMsg::Ack { ok: true, .. }));
+    assert!(matches!(
+        c.recv_ack().await,
+        ServerMsg::Ack { ok: true, .. }
+    ));
     for _ in 0..50 {
         if marker.exists() {
             break;
@@ -438,7 +464,7 @@ fn snapshot_lists_the_actions_each_pr_can_use() {
     pushed.detail.head_sha = "h2".into();
     pushed.verdict = Some(verdict("h1"));
     let snap = snapshot(vec![decide, pr(2, Status::Ready), pushed]);
-    let ServerMsg::Snapshot { prs, actions, .. } = snapshot_msg(&snap, &config) else {
+    let ServerMsg::Snapshot { prs, actions, .. } = snapshot_msg(&snap, &config, &[], "t") else {
         panic!("not a snapshot");
     };
     assert_eq!(actions, vec!["anywhere", "decide-only"]);
@@ -448,4 +474,71 @@ fn snapshot_lists_the_actions_each_pr_can_use() {
     assert_eq!(prs[1].recommended_action, None);
     // The verdict is for an older head, so it recommends nothing.
     assert_eq!(prs[2].recommended_action, None);
+}
+
+#[tokio::test]
+async fn running_actions_show_in_the_snapshot_until_they_finish() {
+    let config = Config {
+        actions: vec![ActionCommand {
+            name: "slow".into(),
+            command: "sleep 1".into(),
+            when: None,
+            recommend: Vec::new(),
+        }],
+        ..Config::default()
+    };
+    let mut h = start(config).await;
+    h.events
+        .send(WatcherEvent::Updated(snapshot(vec![
+            pr(3, Status::Draft),
+            pr(4, Status::Draft),
+        ])))
+        .unwrap();
+    tokio::time::sleep(Duration::from_millis(100)).await;
+    let mut c = Client::connect(&h.path).await;
+    c.recv().await; // hello
+    c.recv().await; // snapshot
+
+    let run = ClientMsg::RunAction {
+        repo: "o/r".into(),
+        number: 3,
+        action: "slow".into(),
+    };
+    c.send(&run).await;
+    let mut acked = false;
+    let mut saw_running = false;
+    while !(acked && saw_running) {
+        match c.recv().await {
+            ServerMsg::Ack { ok, message } => {
+                assert!(ok, "{message}");
+                acked = true;
+            }
+            ServerMsg::Snapshot { prs, .. } => {
+                assert_eq!(prs[0].running, vec!["slow"]);
+                assert!(prs[1].running.is_empty());
+                saw_running = true;
+            }
+            other => panic!("{other:?}"),
+        }
+    }
+
+    // A second press while it runs is refused.
+    c.send(&run).await;
+    match c.recv_ack().await {
+        ServerMsg::Ack { ok, message } => assert!(!ok && message.contains("already running")),
+        other => panic!("{other:?}"),
+    }
+
+    // When it ends the snapshot comes again without it, then a poll is asked for.
+    loop {
+        if let ServerMsg::Snapshot { prs, .. } = c.recv().await {
+            if prs[0].running.is_empty() {
+                break;
+            }
+        }
+    }
+    timeout(Duration::from_secs(5), h.refreshes.recv())
+        .await
+        .unwrap()
+        .unwrap();
 }
