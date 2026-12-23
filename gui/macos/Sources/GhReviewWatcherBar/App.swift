@@ -21,6 +21,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     private let model = BoardModel()
     private var statusItem: NSStatusItem?
     private let popover = NSPopover()
+    /// Stands in for the popover while the icon is hidden.
+    private var panel: BoardPanel?
     private var hotKey: GlobalHotKey?
     private var watch: AnyCancellable?
 
@@ -31,11 +33,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         // No Dock icon, also when started with `swift run` (the bundle sets
         // LSUIElement).
         NSApp.setActivationPolicy(.accessory)
-        DaemonAgent.setUpOnFirstLaunch(socketPath: model.socketPath)
+        let firstLaunch = DaemonAgent.setUpOnFirstLaunch(socketPath: model.socketPath)
 
         let item = NSStatusBar.system.statusItem(withLength: NSStatusItem.variableLength)
         item.button?.target = self
-        item.button?.action = #selector(togglePopover)
+        item.button?.action = #selector(iconClicked)
         statusItem = item
 
         popover.behavior = .transient
@@ -52,6 +54,23 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             .sink { [weak self] _ in self?.updateLabel() }
 
         registerHotKey()
+
+        if firstLaunch {
+            // A menu bar app gives no other sign that it started. Wait for
+            // the icon to get its place, which decides where the board opens.
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.7) { [weak self] in self?.open() }
+        }
+    }
+
+    /// Opening the app again (Finder, Spotlight, `open`) while it runs.
+    func applicationShouldHandleReopen(_ sender: NSApplication, hasVisibleWindows flag: Bool) -> Bool {
+        open()
+        return false
+    }
+
+    /// The panel goes away like the popover does, when another app is used.
+    func applicationDidResignActive(_ notification: Notification) {
+        panel?.close()
     }
 
     private func registerHotKey() {
@@ -60,22 +79,63 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             model.hotkeyHint = "ショートカット「\(text)」が読めません（例: ctrl+opt+p）"
             return
         }
-        hotKey = GlobalHotKey(spec) { [weak self] in self?.togglePopover() }
+        hotKey = GlobalHotKey(spec) { [weak self] in self?.toggle() }
         model.hotkeyHint = hotKey == nil
             ? "ショートカット \(spec.display) はほかのアプリが使っています"
             : "\(spec.display) で開閉"
     }
 
-    @objc func togglePopover() {
-        if popover.isShown {
-            popover.performClose(nil)
-            return
+    private var isOpen: Bool { popover.isShown || panel?.isVisible == true }
+
+    private func close() {
+        if popover.isShown { popover.performClose(nil) }
+        panel?.close()
+    }
+
+    /// The global shortcut.
+    private func toggle() {
+        if isOpen { close() } else { open() }
+    }
+
+    /// A click proves the icon is there, so this never needs the panel.
+    @objc private func iconClicked() {
+        if isOpen { close() } else { showPopover() }
+    }
+
+    /// Under the icon, or in a panel when the icon cannot be seen.
+    private func open() {
+        guard !isOpen else { return }
+        if iconIsVisible {
+            showPopover()
+        } else {
+            NSApp.activate(ignoringOtherApps: true)
+            let panel = self.panel ?? BoardPanel(model: model)
+            self.panel = panel
+            panel.present()
         }
+    }
+
+    private func showPopover() {
         guard let button = statusItem?.button else { return }
         // Come to the front so the popover takes keys (j/k, Enter, ...).
         NSApp.activate(ignoringOtherApps: true)
         popover.show(relativeTo: button.bounds, of: button, preferredEdge: .minY)
         popover.contentViewController?.view.window?.makeKey()
+    }
+
+    private var iconIsVisible: Bool {
+        guard let window = statusItem?.button?.window,
+              window.occlusionState.contains(.visible)
+        else { return false }
+        let screens = NSScreen.screens.map { screen in
+            var notch: ClosedRange<CGFloat>?
+            if let left = screen.auxiliaryTopLeftArea, let right = screen.auxiliaryTopRightArea,
+               left.maxX < right.minX {
+                notch = left.maxX...right.minX
+            }
+            return MenuBarScreen(frame: screen.frame, notch: notch)
+        }
+        return menuBarIconFits(window.frame, on: screens)
     }
 
     /// The icon, with the number of PRs waiting on the viewer.

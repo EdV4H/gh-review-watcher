@@ -66,7 +66,14 @@ async fn run_daemon(args: &[String]) -> Result<(), Box<dyn std::error::Error>> {
     match args.first().map(String::as_str) {
         None => {
             ghrw_daemon::env::prepare_path();
-            let cfg = config::load_config();
+            // The app carries the scripts the starter buttons call; a plain
+            // binary may not, so there an absent config stays empty.
+            let cfg = if ghrw_daemon::env::in_app_bundle() && !config::has_config() {
+                ghrw_core::log::log("No config.toml: using the starter config");
+                config::Config::starter()
+            } else {
+                config::load_config()
+            };
             ghrw_daemon::run(cfg).await?;
             Ok(())
         }

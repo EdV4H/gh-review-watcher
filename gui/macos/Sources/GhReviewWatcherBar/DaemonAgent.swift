@@ -20,13 +20,14 @@ enum DaemonAgent {
 
     /// On the very first launch, start the bundled daemon unless one is
     /// already serving the socket (someone running their own). Later
-    /// launches leave the choice made with the toggle alone.
-    static func setUpOnFirstLaunch(socketPath: String) {
+    /// launches leave the choice made with the toggle alone. Returns whether
+    /// this was that first launch.
+    static func setUpOnFirstLaunch(socketPath: String) -> Bool {
         let defaults = UserDefaults.standard
-        guard isBundled, !defaults.bool(forKey: firstLaunchKey) else { return }
+        guard isBundled, !defaults.bool(forKey: firstLaunchKey) else { return false }
         defaults.set(true, forKey: firstLaunchKey)
-        guard !socketAnswers(socketPath) else { return }
-        try? service.register()
+        if !socketAnswers(socketPath) { try? service.register() }
+        return true
     }
 
     /// Something accepts connections on the socket.

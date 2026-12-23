@@ -772,7 +772,10 @@ mod tests {
         let p2 = find(&prs, 2);
         assert_eq!(p2.detail.reviews[0].commit.as_deref(), Some("aaa"));
         assert_eq!(find(&prs, 1).labels[0].name, "yolo");
-        assert_eq!(find(&prs, 1).detail.files, vec!["apps/alchemy/src/main.ts"]);
+        assert_eq!(
+            find(&prs, 1).detail.files,
+            vec!["apps/payments/src/main.ts"]
+        );
     }
 
     #[test]

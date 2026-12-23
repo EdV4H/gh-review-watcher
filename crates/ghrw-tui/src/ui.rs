@@ -267,7 +267,7 @@ pub fn draw(f: &mut Frame, app: &App) {
     }
 }
 
-/// Policy and deciding rule, e.g. `自動 alchemy`. Yellow with `!` once the
+/// Policy and deciding rule, e.g. `自動 payments`. Yellow with `!` once the
 /// rule is past its `review_by`; grey for the default policy.
 fn rule_cell(pr: &PullRequest) -> Cell<'static> {
     let Some(policy) = pr.policy else {

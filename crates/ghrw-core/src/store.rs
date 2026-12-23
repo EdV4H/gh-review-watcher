@@ -530,7 +530,7 @@ mod tests {
                     number: n,
                     action: action.into(),
                     policy: "comment_then_approve".into(),
-                    rule: "alchemy".into(),
+                    rule: "payments".into(),
                     sha: "abc".into(),
                     ..AutoAction::default()
                 })

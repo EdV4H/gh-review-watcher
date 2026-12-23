@@ -10,11 +10,11 @@
 //!
 //! [[guards]]
 //! id = "release-pr"
-//! author = ["wevot[bot]"]
+//! author = ["release-bot[bot]"]
 //!
 //! [[rules]]
-//! id = "alchemy"
-//! any = [{ paths = ["**/core-alchemy/**"] }, { title = "(?i)alchemy" }]
+//! id = "payments"
+//! any = [{ paths = ["**/core-payments/**"] }, { title = "(?i)payments" }]
 //! policy = "comment_then_approve"
 //! review_by = 2027-01-15
 //! ```
@@ -384,7 +384,7 @@ impl RuleTarget {
         }
     }
 
-    /// e.g. `author-takuya-0826`.
+    /// e.g. `author-alice-01`.
     fn base_id(&self) -> String {
         let (key, value) = self.key();
         let mut slug = String::new();
@@ -519,7 +519,7 @@ mod tests {
     use super::*;
     use crate::github::{AuthorInfo, LabelInfo, PrDetail, RepoInfo};
 
-    const EXAMPLE: &str = include_str!("../../../examples/rules.toml");
+    const EXAMPLE: &str = include_str!("rules_fixture.toml");
 
     fn day(s: &str) -> NaiveDate {
         s.parse().unwrap()
@@ -528,7 +528,7 @@ mod tests {
     fn pr(author: &str, title: &str) -> PullRequest {
         PullRequest {
             repository: RepoInfo {
-                name_with_owner: "Atrae/wevox-mono-web".into(),
+                name_with_owner: "acme/web".into(),
             },
             title: title.into(),
             author: AuthorInfo {
@@ -552,52 +552,64 @@ mod tests {
         (policy, m.map(|m| m.id))
     }
 
+    /// People copy the published example as is; it must not automate
+    /// anything until they edit it.
+    #[test]
+    fn published_example_asks_for_everything() {
+        let text = include_str!("../../../examples/rules.toml");
+        let rules = Rules::parse(text).unwrap();
+        for author in ["alice", "renovate[bot]"] {
+            let p = pr(author, "docs: x");
+            let (policy, _) = rules.evaluate(&p, day("2026-12-23")).unwrap();
+            assert_eq!(policy, Policy::Ask);
+        }
+        // The commented-out rules are valid once uncommented.
+        let body = &text[text.find("\n[defaults]").unwrap()..];
+        let on: String = body
+            .lines()
+            .map(|l| match l.strip_prefix("# ") {
+                Some(r) if r.starts_with("[[") || r.contains(" = ") || r.starts_with("  {") => r,
+                Some("]") => "]",
+                _ => l,
+            })
+            .collect::<Vec<_>>()
+            .join("\n");
+        let on = Rules::parse(&on).unwrap();
+        let (policy, _) = on.evaluate(&pr("alice", "x"), day("2026-12-23")).unwrap();
+        assert_eq!(policy, Policy::CommentOnly);
+    }
+
     #[test]
     fn example_rules_parse_and_cover_old_exceptions() {
         let rules = Rules::parse(EXAMPLE).unwrap();
         use Policy::*;
         let cases = [
             (
-                pr("takuya-0826", "バイタリティマップの修正"),
+                pr("alice-01", "ダッシュボードの修正"),
                 ApproveAlways,
-                "takuya-vitality",
+                "alice-dashboard",
             ),
+            (pr("alice-01", "fix: typo"), CommentThenApprove, "alice-all"),
+            (pr("bob", "anything"), CommentThenApprove, "bob-all"),
             (
-                pr("takuya-0826", "fix: typo"),
+                pr("someone", "feat(payments): new page"),
                 CommentThenApprove,
-                "takuya-all",
-            ),
-            (
-                pr("ryoochi0112", "anything"),
-                CommentThenApprove,
-                "ryoochi-all",
-            ),
-            (
-                pr("someone", "feat(alchemy): new page"),
-                CommentThenApprove,
-                "alchemy",
+                "payments",
             ),
             (
                 with_files(
                     pr("someone", "refactor"),
-                    &["packages/core-alchemy/src/a.ts"],
+                    &["packages/core-payments/src/a.ts"],
                 ),
                 CommentThenApprove,
-                "alchemy",
+                "payments",
             ),
             (
-                with_files(
-                    pr("someone", "refactor"),
-                    &["packages/core-marker-oni/x.ts"],
-                ),
+                with_files(pr("someone", "refactor"), &["packages/core-search/x.ts"]),
                 CommentThenApprove,
-                "marker-oni",
+                "search",
             ),
-            (
-                pr("someone", "マーカー鬼の調整"),
-                CommentThenApprove,
-                "marker-oni",
-            ),
+            (pr("someone", "検索の調整"), CommentThenApprove, "search"),
         ];
         for (p, policy, id) in cases {
             assert_eq!(
@@ -613,13 +625,13 @@ mod tests {
     #[test]
     fn guards_win_over_rules() {
         let rules = Rules::parse(EXAMPLE).unwrap();
-        let mut p = pr("ryoochi0112", "wip");
+        let mut p = pr("bob", "wip");
         p.detail.is_draft = true;
         let (policy, m) = rules.evaluate(&p, day("2026-12-20")).unwrap();
         assert_eq!(policy, Policy::Ask);
         let m = m.unwrap();
         assert_eq!((m.id.as_str(), m.guard), ("draft", true));
-        let release = pr("wevot[bot]", "Release abc (alchemy)");
+        let release = pr("release-bot[bot]", "Release abc (payments)");
         assert_eq!(
             eval(&rules, &release),
             (Policy::Ask, Some("release-pr".into()))
@@ -640,7 +652,7 @@ mod tests {
     #[test]
     fn rules_skip_own_and_assigned_prs() {
         let rules = Rules::parse(EXAMPLE).unwrap();
-        let mut p = pr("takuya-0826", "x");
+        let mut p = pr("alice-01", "x");
         p.kind = PrKind::Mine;
         assert!(rules.evaluate(&p, day("2026-12-20")).is_none());
     }
@@ -673,7 +685,7 @@ mod tests {
     #[test]
     fn repo_globs_and_and_semantics() {
         let rules = Rules::parse(
-            "[[rules]]\nid = \"r\"\nrepo = [\"Atrae/*\"]\nauthor = [\"a\"]\npolicy = \"comment_only\"\n",
+            "[[rules]]\nid = \"r\"\nrepo = [\"acme/*\"]\nauthor = [\"a\"]\npolicy = \"comment_only\"\n",
         )
         .unwrap();
         assert_eq!(eval(&rules, &pr("a", "x")).1.as_deref(), Some("r"));
@@ -706,7 +718,7 @@ mod tests {
         let dir = std::env::temp_dir().join(format!("ghrw-append-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         let path = dir.join("rules.toml");
-        let target = RuleTarget::Author("Takuya-0826".into());
+        let target = RuleTarget::Author("Alice-01".into());
         let id = append_rule(
             &path,
             &target,
@@ -714,9 +726,9 @@ mod tests {
             Some(day("2027-01-20")),
         )
         .unwrap();
-        assert_eq!(id, "author-takuya-0826");
+        assert_eq!(id, "author-alice-01");
         let id2 = append_rule(&path, &target, Policy::ApproveAlways, None).unwrap();
-        assert_eq!(id2, "author-takuya-0826-2");
+        assert_eq!(id2, "author-alice-01-2");
         let label = RuleTarget::Label("needs \"review\"".into());
         assert_eq!(
             append_rule(&path, &label, Policy::CommentOnly, None).unwrap(),
@@ -726,15 +738,12 @@ mod tests {
         let rules = Rules::parse(&std::fs::read_to_string(&path).unwrap()).unwrap();
         // The first matching rule wins, so the earlier one still applies.
         assert_eq!(
-            eval(&rules, &pr("takuya-0826", "x")),
-            (
-                Policy::CommentThenApprove,
-                Some("author-takuya-0826".into())
-            )
+            eval(&rules, &pr("alice-01", "x")),
+            (Policy::CommentThenApprove, Some("author-alice-01".into()))
         );
         assert!(rules
             .expired(day("2027-01-21"))
-            .contains(&"author-takuya-0826"));
+            .contains(&"author-alice-01"));
 
         std::fs::write(&path, "[[rules]]\nid = \"broken\"\n").unwrap();
         assert!(append_rule(&path, &target, Policy::Ask, None).is_err());

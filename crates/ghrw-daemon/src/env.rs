@@ -103,6 +103,15 @@ fn login_shell_path() -> Option<String> {
     parse_marked(&out)
 }
 
+/// This binary runs from inside the menu bar app.
+pub fn in_app_bundle() -> bool {
+    std::env::current_exe()
+        .ok()
+        .as_deref()
+        .and_then(bundle_dirs)
+        .is_some()
+}
+
 /// Set `PATH` for the daemon and the hooks it runs (see the module docs).
 /// Call before anything else starts threads.
 pub fn prepare_path() {
