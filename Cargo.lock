@@ -269,7 +269,7 @@ dependencies = [
 
 [[package]]
 name = "ghrw-core"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "chrono",
  "dirs",
@@ -285,7 +285,7 @@ dependencies = [
 
 [[package]]
 name = "ghrw-daemon"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "chrono",
  "ghrw-core",
@@ -295,7 +295,7 @@ dependencies = [
 
 [[package]]
 name = "ghrw-proto"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "serde",
  "serde_json",
@@ -303,7 +303,7 @@ dependencies = [
 
 [[package]]
 name = "ghrw-tui"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "chrono",
  "crossterm",

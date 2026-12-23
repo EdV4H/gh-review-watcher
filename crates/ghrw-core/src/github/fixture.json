@@ -49,7 +49,7 @@
           "files": {
             "nodes": [
               {
-                "path": "apps/alchemy/src/main.ts"
+                "path": "apps/payments/src/main.ts"
               }
             ]
           },
@@ -216,7 +216,7 @@
           "files": {
             "nodes": [
               {
-                "path": "apps/alchemy/src/main.ts"
+                "path": "apps/payments/src/main.ts"
               }
             ]
           },

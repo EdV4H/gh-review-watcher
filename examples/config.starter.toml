@@ -1,0 +1,63 @@
+# はじめての人向けの設定。押したときだけ動くボタンだけを入れてあり、自動でレビューや
+# コメントや Approve をするものは入っていない。
+#
+# メニューバーアプリの daemon は、~/.config/gh-review-watcher/config.toml が無いと、
+# この内容で動く。変えたいときはこのファイルをそこにコピーして編集し、daemon を
+# 起動し直す。自動化も含む例は config.toml（同じディレクトリ）。
+
+# ポーリング間隔（秒）
+interval = 120
+
+# PR をブラウザで開く
+[on_select]
+command = "open {url}"
+
+# まとめ画面で選んだ指摘を、インラインコメントで送る
+[submit_review]
+command = "submit-review '{repo}' '{number}' inline >> /tmp/gh-review-watcher-auto.log 2>&1"
+
+[[actions]]
+name = "まとめを作る"
+when = { kind = "review" }
+command = "FORCE=1 auto-review '{repo}' '{number}' report '{rule}' >> /tmp/gh-review-watcher-auto.log 2>&1"
+
+[[actions]]
+name = "Approve"
+when = { kind = "review", status = "decide" }
+recommend = ["approve"]
+command = "submit-review '{repo}' '{number}' approve >> /tmp/gh-review-watcher-auto.log 2>&1"
+
+[[actions]]
+name = "まとめを付けて Approve"
+when = { kind = "review", status = "decide" }
+recommend = ["approve_comment"]
+command = "submit-review '{repo}' '{number}' approve_comment >> /tmp/gh-review-watcher-auto.log 2>&1"
+
+[[actions]]
+name = "まとめコメントを投稿"
+when = { kind = "review", status = "decide" }
+recommend = ["comment", "request_changes"]
+command = "submit-review '{repo}' '{number}' comment >> /tmp/gh-review-watcher-auto.log 2>&1"
+
+[[actions]]
+name = "見送り"
+when = { kind = "review", status = "decide" }
+command = "submit-review '{repo}' '{number}' skip >> /tmp/gh-review-watcher-auto.log 2>&1"
+
+[[actions]]
+name = "オートマージを ON"
+when = { kind = "mine", auto_merge = false }
+command = "auto-merge '{repo}' '{number}' on '{head_sha}' >> /tmp/gh-review-watcher-auto.log 2>&1"
+
+[[actions]]
+name = "オートマージを OFF"
+when = { auto_merge = true }
+command = "auto-merge '{repo}' '{number}' off >> /tmp/gh-review-watcher-auto.log 2>&1"
+
+[[actions]]
+name = "CI をブラウザで開く"
+command = "gh pr checks {number} -R {repo} --web"
+
+[[actions]]
+name = "URL をコピー"
+command = "printf %s {url} | pbcopy"

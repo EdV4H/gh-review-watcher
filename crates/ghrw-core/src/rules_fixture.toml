@@ -1,0 +1,55 @@
+# The rules the tests in rules.rs run against. Names are made up.
+
+[defaults]
+policy = "ask"
+
+[[guards]]
+id = "release-pr"
+author = ["release-bot[bot]"]
+note = "レビュー後も head が伸びるので、Approve はレビューした commit に固定して毎回聞く"
+
+[[guards]]
+id = "draft"
+draft = true
+
+[[rules]]
+id = "alice-dashboard"
+author = ["alice-01"]
+title = "ダッシュボード|(?i)dashboard"
+policy = "approve_always"
+review_by = 2027-01-15
+
+[[rules]]
+id = "alice-all"
+author = ["alice-01"]
+policy = "comment_then_approve"
+review_by = 2027-01-15
+
+[[rules]]
+id = "bob-all"
+author = ["bob"]
+policy = "comment_then_approve"
+review_by = 2027-01-15
+
+[[rules]]
+id = "payments"
+any = [
+  { paths = ["**/core-payments/**", "apps/payments/**"] },
+  { title = "(?i)payments" },
+]
+policy = "comment_then_approve"
+review_by = 2027-01-15
+
+[[rules]]
+id = "search"
+any = [
+  { paths = ["**/core-search/**"] },
+  { title = "(?i)search|検索" },
+]
+policy = "comment_then_approve"
+review_by = 2027-01-15
+
+[[rules]]
+id = "yolo-label"
+labels = ["yolo"]
+policy = "comment_then_approve"

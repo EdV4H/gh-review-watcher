@@ -230,6 +230,22 @@ pub fn config_path() -> PathBuf {
         .join("config.toml")
 }
 
+impl Config {
+    /// `examples/config.starter.toml`: buttons only, nothing automatic. The
+    /// app's own daemon uses it when there is no config.toml, so the summary
+    /// buttons are there without any setup.
+    pub fn starter() -> Self {
+        toml::from_str(STARTER).expect("examples/config.starter.toml parses (tested)")
+    }
+}
+
+const STARTER: &str = include_str!("../../../examples/config.starter.toml");
+
+/// Whether the user has a config.toml.
+pub fn has_config() -> bool {
+    config_path().exists()
+}
+
 pub fn load_config() -> Config {
     let path = config_path();
     if path.exists() {
@@ -284,6 +300,29 @@ mod tests {
             assert!(cfg.interval > 0, "{name}");
             assert!(cfg.warnings().is_empty(), "{name}: {:?}", cfg.warnings());
         }
+    }
+
+    #[test]
+    fn starter_config_only_has_things_to_press() {
+        let cfg = Config::starter();
+        assert!(cfg.warnings().is_empty(), "{:?}", cfg.warnings());
+        assert!(cfg.on_new_pr.is_empty());
+        assert!(cfg.on_poll.is_empty());
+        assert!(cfg.on_remove.is_empty());
+        assert!(cfg.on_status_change.is_empty());
+        assert!(cfg.submit_review.is_some());
+        // Every button's script ships in the app, or is a common tool.
+        for a in &cfg.actions {
+            let known = [
+                "auto-review",
+                "submit-review",
+                "auto-merge",
+                "gh pr",
+                "pbcopy",
+            ];
+            assert!(known.iter().any(|k| a.command.contains(k)), "{}", a.command);
+        }
+        assert!(cfg.actions.iter().any(|a| a.name == "まとめを作る"));
     }
 
     #[test]
@@ -411,19 +450,19 @@ mod tests {
     #[test]
     fn when_rule_filter_and_policy_warning() {
         let cfg: Config = toml::from_str(
-            "[[on_new_pr]]\nname = \"a\"\ncommand = \"b\"\nwhen = { rule = \"alchemy\", policy = \"autopilot\" }",
+            "[[on_new_pr]]\nname = \"a\"\ncommand = \"b\"\nwhen = { rule = \"payments\", policy = \"autopilot\" }",
         )
         .unwrap();
         assert_eq!(cfg.warnings().len(), 1);
         let pr = PullRequest {
             rule: Some(crate::rules::RuleMatch {
-                id: "alchemy".into(),
+                id: "payments".into(),
                 ..Default::default()
             }),
             ..PullRequest::default()
         };
         let w = cfg.on_new_pr[0].when.as_ref().unwrap();
-        assert!(w.rule == vec!["alchemy"] && w.policy == vec!["autopilot"]);
+        assert!(w.rule == vec!["payments"] && w.policy == vec!["autopilot"]);
         assert!(
             !cfg.on_new_pr[0].matches(&pr, None),
             "policy autopilot never matches"
