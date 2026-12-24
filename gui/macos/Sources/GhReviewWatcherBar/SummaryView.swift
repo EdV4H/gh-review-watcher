@@ -72,7 +72,7 @@ struct SummaryView: View {
         if let v = pr.verdict {
             switch v.state {
             case "reviewing":
-                Placeholder(text: "Claude がまとめを作っています…", detail: "終わると自動で表示されます。")
+                noSummary("Claude がまとめを作っています…", "終わると自動で表示されます。")
             case "skipped":
                 Note(text: "このコミットは見送りにしました。次に push されると、また一覧に出ます。")
                 Findings(pr: pr, verdict: v)
@@ -81,9 +81,31 @@ struct SummaryView: View {
                 Findings(pr: pr, verdict: v)
             }
         } else {
-            Placeholder(text: "まとめはまだありません",
-                        detail: pr.actions.isEmpty ? "`config.toml` の `[[actions]]` に「まとめを作る」を足すと、ここから作れます。" : "下のボタン（例: まとめを作る）で作れます。")
+            noSummary("まとめはまだありません", howToGetOne)
         }
+    }
+
+    /// Without a summary, show the PR's own description.
+    @ViewBuilder private func noSummary(_ text: String, _ detail: String) -> some View {
+        if let about = pr.about {
+            VStack(alignment: .leading, spacing: 2) {
+                Text(text).font(.callout.weight(.semibold))
+                Text(.init(detail)).font(.caption).foregroundStyle(.secondary)
+            }
+            .padding(8)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .background(Color.secondary.opacity(0.12), in: RoundedRectangle(cornerRadius: 6))
+            AboutView(pr: pr, about: about)
+        } else {
+            Placeholder(text: text, detail: detail)
+        }
+    }
+
+    private var howToGetOne: String {
+        if let name = pr.summaryAction { return "下の「\(name)」で作れます。" }
+        return pr.kind == "review"
+            ? "`config.toml` の `[[actions]]` に「まとめを作る」を足すと、ここから作れます。"
+            : "まとめは、レビューを頼まれた PR で作れます。"
     }
 }
 

@@ -21,6 +21,12 @@ fragment Pr on PullRequest {
   updatedAt
   isDraft
   headRefOid
+  body
+  baseRefName
+  headRefName
+  additions
+  deletions
+  changedFiles
   mergeable
   reviewDecision
   autoMergeRequest {

@@ -1,6 +1,6 @@
 //! Conversion between core types and the client protocol ([`ghrw_proto`]).
 
-use crate::github::{AuthorInfo, LabelInfo, PrDetail, PrKind, PullRequest, RepoInfo};
+use crate::github::{About, AuthorInfo, LabelInfo, PrDetail, PrKind, PullRequest, RepoInfo};
 use crate::rules::{Policy, RuleMatch, RuleTarget};
 use crate::status::Status;
 use crate::store::AutoAction;
@@ -46,6 +46,15 @@ pub fn pr_to_wire(pr: &PullRequest) -> proto::Pr {
         summary_action: None,
         auto_merge: pr.detail.auto_merge.clone(),
         running: Vec::new(),
+        about: pr.detail.about.as_ref().map(|a| proto::About {
+            body: a.body.clone(),
+            base: a.base.clone(),
+            head: a.head.clone(),
+            additions: a.additions,
+            deletions: a.deletions,
+            changed_files: a.changed_files,
+            files: pr.detail.files.clone(),
+        }),
     }
 }
 
@@ -133,6 +142,19 @@ pub fn pr_from_wire(p: &proto::Pr) -> PullRequest {
         detail: PrDetail {
             head_sha: p.head_sha.clone(),
             auto_merge: p.auto_merge.clone(),
+            files: p
+                .about
+                .as_ref()
+                .map(|a| a.files.clone())
+                .unwrap_or_default(),
+            about: p.about.as_ref().map(|a| About {
+                body: a.body.clone(),
+                base: a.base.clone(),
+                head: a.head.clone(),
+                additions: a.additions,
+                deletions: a.deletions,
+                changed_files: a.changed_files,
+            }),
             ..PrDetail::default()
         },
     }
@@ -217,6 +239,13 @@ mod tests {
             detail: PrDetail {
                 head_sha: "s".into(),
                 auto_merge: Some("SQUASH".into()),
+                files: vec!["src/a.rs".into()],
+                about: Some(About {
+                    body: "## 背景".into(),
+                    base: "main".into(),
+                    additions: 3,
+                    ..About::default()
+                }),
                 ..PrDetail::default()
             },
             ..PullRequest::default()
@@ -233,6 +262,8 @@ mod tests {
         assert_eq!(back.labels[0].name, "yolo");
         assert_eq!(back.detail.head_sha, "s");
         assert_eq!(back.detail.auto_merge.as_deref(), Some("SQUASH"));
+        assert_eq!(back.detail.files, pr.detail.files);
+        assert_eq!(back.detail.about, pr.detail.about);
     }
 
     #[test]

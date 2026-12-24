@@ -38,6 +38,10 @@ final class ProtocolTests: XCTestCase {
         XCTAssertEqual(full.policy, "comment_only")
         XCTAssertEqual(full.rule, RuleRef(id: "author-alice", guard_: false, expired: true))
         XCTAssertEqual(full.verdict?.must, 1)
+        XCTAssertEqual(full.about, About(body: "## 背景\n\n- [x] 直した", base: "main", head: "fix/login",
+                                         additions: 120, deletions: 30, changedFiles: 2,
+                                         files: ["src/a.rs", "src/b.rs"]))
+        XCTAssertNil(snap.prs[1].about)
         XCTAssertEqual(full.verdict?.recommend, "request_changes")
         XCTAssertEqual(full.verdict?.summary, "要修正 1 件です。")
         XCTAssertEqual(full.verdict?.findings, [Finding(

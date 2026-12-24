@@ -11,6 +11,12 @@
         {
           "number": 1,
           "title": "PR 1",
+          "body": "## 背景\n\n- 理由",
+          "baseRefName": "main",
+          "headRefName": "fix/login",
+          "additions": 12,
+          "deletions": 3,
+          "changedFiles": 1,
           "url": "https://github.com/o/r/pull/1",
           "updatedAt": "2026-12-20T00:00:00Z",
           "isDraft": false,
