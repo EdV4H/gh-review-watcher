@@ -92,6 +92,30 @@ pub struct PrDetail {
     pub threads: Vec<Thread>,
     /// Paths of the first 100 changed files (for rules with `paths`).
     pub files: Vec<String>,
+    /// What the author wrote and how big the change is, for reading only.
+    /// `None` until the PR was fetched (the store does not keep it).
+    pub about: Option<About>,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, Hash)]
+pub struct About {
+    /// The description, as Markdown, cut to [`MAX_BODY`] characters.
+    pub body: String,
+    pub base: String,
+    pub head: String,
+    pub additions: u32,
+    pub deletions: u32,
+    pub changed_files: u32,
+}
+
+/// Every snapshot carries every description, so a huge one is cut.
+pub const MAX_BODY: usize = 20_000;
+
+fn cut_body(body: String) -> String {
+    match body.char_indices().nth(MAX_BODY) {
+        Some((at, _)) => format!("{}\n\n…（長いので途中まで）", &body[..at]),
+        None => body,
+    }
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, Hash)]
@@ -244,6 +268,17 @@ struct RawPr {
     is_draft: bool,
     #[serde(default)]
     head_ref_oid: String,
+    body: Option<String>,
+    #[serde(default)]
+    base_ref_name: String,
+    #[serde(default)]
+    head_ref_name: String,
+    #[serde(default)]
+    additions: u32,
+    #[serde(default)]
+    deletions: u32,
+    #[serde(default)]
+    changed_files: u32,
     #[serde(default)]
     mergeable: String,
     review_decision: Option<String>,
@@ -394,6 +429,14 @@ impl RawPr {
                     .into_iter()
                     .map(|f| f.path)
                     .collect(),
+                about: Some(About {
+                    body: cut_body(self.body.unwrap_or_default()),
+                    base: self.base_ref_name,
+                    head: self.head_ref_name,
+                    additions: self.additions,
+                    deletions: self.deletions,
+                    changed_files: self.changed_files,
+                }),
             },
         })
     }
@@ -762,6 +805,31 @@ mod tests {
         let prs = parsed();
         assert_eq!(find(&prs, 3).detail.auto_merge.as_deref(), Some("SQUASH"));
         assert_eq!(find(&prs, 1).detail.auto_merge, None);
+    }
+
+    #[test]
+    fn reads_the_description() {
+        let prs = parsed();
+        let about = prs[0].detail.about.as_ref().unwrap();
+        assert_eq!(about.body, "## 背景\n\n- 理由");
+        assert_eq!(
+            (about.base.as_str(), about.head.as_str()),
+            ("main", "fix/login")
+        );
+        assert_eq!(
+            (about.additions, about.deletions, about.changed_files),
+            (12, 3, 1)
+        );
+        // A PR without a description is still one we know about.
+        assert_eq!(prs[1].detail.about.as_ref().unwrap().body, "");
+    }
+
+    #[test]
+    fn long_descriptions_are_cut_between_characters() {
+        assert_eq!(cut_body("あ".repeat(MAX_BODY)), "あ".repeat(MAX_BODY));
+        let cut = cut_body("あ".repeat(MAX_BODY + 1));
+        assert!(cut.starts_with(&"あ".repeat(MAX_BODY)));
+        assert!(cut.ends_with("（長いので途中まで）"));
     }
 
     #[test]

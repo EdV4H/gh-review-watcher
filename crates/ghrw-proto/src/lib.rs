@@ -65,6 +65,24 @@ pub struct Pr {
     /// running on this PR right now, for a loading state.
     #[serde(default)]
     pub running: Vec<String>,
+    /// The description and the size of the change, to read when there is no
+    /// summary. `None` until the daemon fetched the PR.
+    #[serde(default)]
+    pub about: Option<About>,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+pub struct About {
+    /// The PR's description, as Markdown. Very long ones are cut.
+    pub body: String,
+    /// Branch names.
+    pub base: String,
+    pub head: String,
+    pub additions: u32,
+    pub deletions: u32,
+    pub changed_files: u32,
+    /// Paths of the first 100 changed files.
+    pub files: Vec<String>,
 }
 
 /// The name [`Pr::running`] uses while `[submit_review]` runs.
@@ -359,6 +377,15 @@ mod tests {
             summary_action: Some("まとめを作る".into()),
             auto_merge: Some("SQUASH".into()),
             running: vec!["Approve".into()],
+            about: Some(About {
+                body: "## 背景\n\n- [x] 直した".into(),
+                base: "main".into(),
+                head: "fix/login".into(),
+                additions: 120,
+                deletions: 30,
+                changed_files: 2,
+                files: vec!["src/a.rs".into(), "src/b.rs".into()],
+            }),
         };
         let assigned = Pr {
             repo: "acme/web".into(),

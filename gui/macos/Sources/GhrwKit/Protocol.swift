@@ -140,6 +140,37 @@ public struct Verdict: Codable, Hashable {
     }
 }
 
+/// The description and the size of the change, straight from GitHub.
+public struct About: Codable, Hashable {
+    /// Markdown. The daemon cuts very long ones.
+    public var body: String
+    /// Branch names.
+    public var base: String
+    public var head: String
+    public var additions: UInt32
+    public var deletions: UInt32
+    public var changedFiles: UInt32
+    /// Paths of the first 100 changed files.
+    public var files: [String]
+
+    public init(body: String = "", base: String = "", head: String = "", additions: UInt32 = 0,
+                deletions: UInt32 = 0, changedFiles: UInt32 = 0, files: [String] = []) {
+        self.body = body
+        self.base = base
+        self.head = head
+        self.additions = additions
+        self.deletions = deletions
+        self.changedFiles = changedFiles
+        self.files = files
+    }
+
+    enum CodingKeys: String, CodingKey {
+        case body, base, head, additions, deletions
+        case changedFiles = "changed_files"
+        case files
+    }
+}
+
 public struct Pr: Codable, Hashable, Identifiable {
     public var repo: String
     public var number: UInt64
@@ -172,6 +203,8 @@ public struct Pr: Codable, Hashable, Identifiable {
     public var autoMerge: String?
     /// `[[actions]]` (or `Pr.submitReview`) the daemon is running on this PR.
     public var running: [String]
+    /// Nil until the daemon fetched the PR, or from an older daemon.
+    public var about: About?
 
     /// What `running` holds while `[submit_review]` sends a review.
     public static let submitReview = "[submit_review]"
@@ -199,7 +232,8 @@ public struct Pr: Codable, Hashable, Identifiable {
         needsMe: Bool = false, reviewRequested: Bool = false, assigned: Bool = false,
         headSha: String = "", policy: String? = nil, policyLabel: String? = nil,
         rule: RuleRef? = nil, verdict: Verdict? = nil, actions: [String] = [],
-        recommendedAction: String? = nil, summaryAction: String? = nil, autoMerge: String? = nil, running: [String] = []
+        recommendedAction: String? = nil, summaryAction: String? = nil, autoMerge: String? = nil, running: [String] = [],
+        about: About? = nil
     ) {
         self.repo = repo
         self.number = number
@@ -224,6 +258,7 @@ public struct Pr: Codable, Hashable, Identifiable {
         self.summaryAction = summaryAction
         self.autoMerge = autoMerge
         self.running = running
+        self.about = about
     }
 
     enum CodingKeys: String, CodingKey {
@@ -241,7 +276,7 @@ public struct Pr: Codable, Hashable, Identifiable {
         case recommendedAction = "recommended_action"
         case summaryAction = "summary_action"
         case autoMerge = "auto_merge"
-        case running
+        case running, about
     }
 
     public init(from decoder: Decoder) throws {
@@ -270,6 +305,7 @@ public struct Pr: Codable, Hashable, Identifiable {
         summaryAction = try c.decodeIfPresent(String.self, forKey: .summaryAction)
         autoMerge = try c.decodeIfPresent(String.self, forKey: .autoMerge)
         running = try c.decodeIfPresent([String].self, forKey: .running) ?? []
+        about = try c.decodeIfPresent(About.self, forKey: .about)
     }
 }
 
