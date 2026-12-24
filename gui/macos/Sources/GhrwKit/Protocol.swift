@@ -288,10 +288,12 @@ public struct Snapshot: Codable, Equatable {
     public var hasOnSelect: Bool
     /// `[submit_review]` is configured, so `ClientMsg.submitReview` does something.
     public var hasSubmitReview: Bool
+    /// Seconds between polls; 0 from daemons that do not send it.
+    public var interval: UInt64
 
     public init(prs: [Pr] = [], warnings: [String] = [], autoActions: [AutoAction] = [],
                 polledAt: String = "", actions: [String] = [], hasOnSelect: Bool = false,
-                hasSubmitReview: Bool = false) {
+                hasSubmitReview: Bool = false, interval: UInt64 = 0) {
         self.prs = prs
         self.warnings = warnings
         self.autoActions = autoActions
@@ -299,6 +301,7 @@ public struct Snapshot: Codable, Equatable {
         self.actions = actions
         self.hasOnSelect = hasOnSelect
         self.hasSubmitReview = hasSubmitReview
+        self.interval = interval
     }
 
     enum CodingKeys: String, CodingKey {
@@ -308,6 +311,7 @@ public struct Snapshot: Codable, Equatable {
         case actions
         case hasOnSelect = "has_on_select"
         case hasSubmitReview = "has_submit_review"
+        case interval
     }
 
     public init(from decoder: Decoder) throws {
@@ -320,6 +324,7 @@ public struct Snapshot: Codable, Equatable {
         // Older daemons do not send it.
         hasOnSelect = try c.decodeIfPresent(Bool.self, forKey: .hasOnSelect) ?? false
         hasSubmitReview = try c.decodeIfPresent(Bool.self, forKey: .hasSubmitReview) ?? false
+        interval = try c.decodeIfPresent(UInt64.self, forKey: .interval) ?? 0
     }
 }
 

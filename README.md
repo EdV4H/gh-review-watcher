@@ -261,12 +261,14 @@ plist には今の `PATH` を書き込むので、`gh` や `claude` が見える
 - 行のクリック（または Enter）で、その PR のまとめを開きます（まとめがまだ無ければ「まとめを作る」などのボタンが出ます）。アサインされた PR はまとめが無いので、従来どおり `[on_select]` を実行します。`o` で `[on_select]` を実行し（無ければブラウザで PR を開く。TUI の Enter と同じ）、右クリックで「on_select を実行」、「ブラウザで開く」、「まとめを見る」、その PR に出せる `[[actions]]` の実行、ルールの追加（この作者 / このリポジトリ / このラベル → 方針。見直し日は 30 日後）ができます。
 - 「全部 / 24h / 7d」で更新された時間で絞れます（TUI の `Tab`）。「まとめあり」（`s`）で Claude のまとめがある PR だけにできます（TUI も `s`）。メニューバーの件数は絞りません。
 - キー操作はほぼ TUI と同じです: `j` / `k`（↑↓）で移動、`Enter` でまとめ、`o` で on_select、`1`〜`4` でタブ、`Tab` で時間の絞り込み、`r` で取り直し。TUI の `a` と `R` は右クリックのメニューにあります。
-- クリック、`Enter`、`Space`、行の「まとめ」ボタンのどれでも、その PR のまとめ（Claude の要約と指摘）を開きます。下に判定ボタンが並び、おすすめのものが色付きです。`[submit_review]` があれば、指摘を選んでインラインコメントで送る画面にも進めます。`Esc` / `Space` で一覧に戻ります（インラインの画面では文字入力のため `Esc` だけ）。詳しくは上の「PR まとめ → 判定」。
+- クリック、`Enter`、`Space`、行の「まとめ」ボタンのどれでも、その PR のまとめ（Claude の要約と指摘）を開きます。下のボタンを押すと Claude のおすすめ（おすすめが無ければ先頭の `[[actions]]`）を実行し、右の「⌄」からほかの操作を選べます。`[submit_review]` があれば、指摘を選んでインラインコメントで送る画面にもここから進めます。`Esc` / `Space` で一覧に戻ります（インラインの画面では文字入力のため `Esc` だけ）。詳しくは上の「PR まとめ → 判定」。
 - メニューバーがいっぱいでアイコンが隠れているとき（ノッチの裏など）は、`⌃⌥P` を押すか、Finder や Spotlight からアプリをもう一度開くと、一覧が独立したウィンドウで出ます。`Esc` で閉じます。
 - どこからでも `⌃⌥P` で一覧を開閉できます（アクセシビリティの許可は要りません）。開いたらそのまま `j`/`k` や `Enter` が効きます。キーは `defaults write io.github.edv4h.gh-review-watcher.bar hotkey "cmd+shift+p"` のように変えられます（`cmd` `ctrl` `opt` `shift` と英字・数字・`space`。修飾キーが 1 つは必要）。変えたらアプリを起動し直してください。ほかのアプリが使っているキーなら、一覧の下にそう出ます。
 - ボタン（`[[actions]]` とインラインの「送る」）を押すと、そのコマンドが終わるまで行とまとめ画面にくるくるが出て、その PR のほかのボタンは押せなくなります。終わると自動で取り直します（daemon が snapshot の `running` で知らせます。同じボタンの二度押しは daemon が断ります）。
 - 新しいレビュー依頼、自分の番になった状態変化、自動で進めたものを macOS の通知で知らせます。通知をクリックすると PR を開きます。
-- daemon が止まっていれば「daemon が動いていません」と出し、3 秒ごとにつなぎ直します。
+- 一覧の左下に daemon の状態が出ます。「接続中」のほか、「切断」、「停止中」、「取得に失敗」、「取得が止まっています」（つながっているのに、取得間隔 + 5 分を過ぎても取得が終わらない）などです。クリックすると「再接続」「再起動」「起動」「停止」「ログを開く」が選べます。切れたときは 3 秒ごとに自動でつなぎ直します。
+  - 再起動と停止は、アプリの daemon のときだけ使えます。端末などで起動した daemon は、起動した場所で操作してください。
+  - まとめの作成などが実行中のときは、一緒に止まるので先に確認します。
 
 ```bash
 gui/macos/scripts/bundle.sh          # gui/macos/build/GhReviewWatcherBar.app を作る（Xcode か Command Line Tools と cargo が必要）
@@ -277,10 +279,10 @@ cargo が mise 管理なら `mise exec rust@stable -- gui/macos/scripts/bundle.s
 
 .app には daemon（`Contents/MacOS/gh-review-watcher`）と examples/scripts のスクリプト（`Contents/Resources/scripts/` に `.sh` を外した名前で）も入ります。
 
-- 初めて開いたときは一覧が自動で開きます。ほかに daemon が動いていなければ、アプリの daemon を launchd に登録して動かします（ログイン時にも起動）。一覧の下の「daemon を動かす」で止めたり動かしたりできます。macOS が許可を求めたら「許可する…」からシステム設定のログイン項目で許可してください。
+- 初めて開いたときは一覧が自動で開きます。ほかに daemon が動いていなければ、アプリの daemon を launchd に登録して動かします（ログイン時にも起動）。一覧の左下の状態から止めたり動かしたりできます。「許可待ち」と出たら、そこの「システム設定で許可する…」からログイン項目で許可してください。
 - アプリの daemon は、起動時にログインシェル（`$SHELL -l -i`）から `PATH` を読むので、`gh`、`claude`、`jq` は端末と同じように見つかります。そのうえで、アプリの中の `Contents/MacOS` と `Contents/Resources/scripts` を前に足すので、`auto-review` などを `~/.local/bin` に置かなくても例の config.toml がそのまま動きます（置いてあっても、アプリの中のものが先に使われます）。
-- `config.toml` が無ければ、アプリの daemon は [examples/config.starter.toml](examples/config.starter.toml) の内容で動きます。「まとめを作る」「Approve」など、押したときだけ動くボタンだけで、自動でレビューやコメントはしません。`config.toml` を作ったら、そちらだけを使います（「daemon を動かす」を入れ直すと反映）。
-- 自分で `gh-review-watcher daemon` を動かしたい（開発中など）ときは「daemon を動かす」を切ってください。両方は動かせません（ソケットが 1 つなので）。
+- `config.toml` が無ければ、アプリの daemon は [examples/config.starter.toml](examples/config.starter.toml) の内容で動きます。「まとめを作る」「Approve」など、押したときだけ動くボタンだけで、自動でレビューやコメントはしません。`config.toml` を作ったら、そちらだけを使います（左下の状態から「再起動」すると反映）。
+- 自分で `gh-review-watcher daemon` を動かしたい（開発中など）ときは、左下の状態から「停止」してください。両方は動かせません（ソケットが 1 つなので）。
 - ログは `/tmp/gh-review-watcher.log`（動作）と `/tmp/gh-review-watcher-daemon.err.log`（launchd の標準エラー）です。
 
 通知と「ログイン時に起動」は .app から起動したときだけ使えます（`swift run --package-path gui/macos` でも動きますが、この 2 つは無効です）。署名はこの Mac 用のアドホック署名なので、ほかの Mac に配るものではありません。
@@ -321,11 +323,11 @@ xattr -dr com.apple.quarantine /Applications/GhReviewWatcherBar.app
 
 または、一度開こうとして止められたあと、システム設定 › プライバシーとセキュリティ の下の「このまま開く」を押します。
 
-初めて開くと一覧が出ます。一覧の下の「daemon を動かす」が入っていれば daemon も常駐します（上の「メニューバーアプリ」）。動いているかは `⌃⌥P` で一覧が出るかで分かります。事前に `gh auth login` を済ませ、まとめや自動レビューを使うなら Claude Code（`claude`）と `jq` も入れておいてください。足りないものはアプリの一覧の下に出ます。
+初めて開くと一覧が出ます。daemon も自動で常駐します。動いているかは一覧の左下の「接続中」で分かります（上の「メニューバーアプリ」）。事前に `gh auth login` を済ませ、まとめや自動レビューを使うなら Claude Code（`claude`）と `jq` も入れておいてください。足りないものはアプリの一覧の下に出ます。
 
 設定ファイルは無くても使えます。変えたいときは、[examples/config.starter.toml](examples/config.starter.toml) を `~/.config/gh-review-watcher/config.toml` にコピーして編集してください。作者やリポジトリごとの自動化は、同じ場所の `rules.toml` です。例は [examples/](examples/) にあります（Releases の CLI の tar にも入っています）。
 
-新しい版に上げるときは、アプリを終了してから .app を入れ替えて `xattr` をもう一度実行し、開いたら「daemon を動かす」を一度外して入れ直してください（入れ直すまでは前の版の daemon が動き続けます）。
+新しい版に上げるときは、アプリを終了してから .app を入れ替えて `xattr` をもう一度実行し、開いたら一覧の左下の状態から「再起動」してください（それまでは前の版の daemon が動き続けます。v0.1.0 から上げるときも同じです）。
 
 ### GitHub Releases（CLI / TUI / daemon だけ）
 

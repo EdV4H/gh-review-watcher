@@ -143,13 +143,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         guard let button = statusItem?.button else { return }
         let symbol: String
         var title = ""
-        switch model.link {
-        case .connected:
-            symbol = "arrow.triangle.pull"
-            let n = model.needsMeCount
-            if n > 0 { title = " \(n)" }
-        default:
-            symbol = "exclamationmark.arrow.triangle.2.circlepath"
+        switch model.daemonState {
+        case .connected: symbol = "arrow.triangle.pull"
+        default: symbol = "exclamationmark.arrow.triangle.2.circlepath"
+        }
+        if case .connected = model.link, model.needsMeCount > 0 {
+            title = " \(model.needsMeCount)"
         }
         let image = NSImage(systemSymbolName: symbol, accessibilityDescription: "gh-review-watcher")
         image?.isTemplate = true
