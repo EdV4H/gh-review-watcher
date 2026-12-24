@@ -6,6 +6,7 @@
 //! `merge`, which is pure so it can be tested with fixtures.
 
 use crate::log::log;
+use crate::process::output_within;
 use crate::rules::{Policy, RuleMatch};
 use crate::status::{self, Status};
 use crate::verdict::Verdict;
@@ -13,6 +14,7 @@ use serde::Deserialize;
 use std::collections::HashMap;
 use std::process::Command;
 use std::sync::OnceLock;
+use std::time::Duration;
 
 /// Which side of the PR the viewer is on. Every view splits by this first.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash)]
@@ -584,10 +586,12 @@ fn has_review_by(pr: &PullRequest, login: &str) -> bool {
 // ---------------------------------------------------------------------------
 // gh calls
 
+/// `gh` has no time limit of its own, and one request that never gets an
+/// answer (say, the network changed under it) would stop polling for good.
+const GH_TIMEOUT: Duration = Duration::from_secs(60);
+
 fn run_gh(args: &[&str]) -> Result<String, String> {
-    let output = Command::new("gh")
-        .args(args)
-        .output()
+    let output = output_within(Command::new("gh").args(args), GH_TIMEOUT)
         .map_err(|e| crate::tools::explain_gh_failure(Some(&e), ""))?;
     if !output.status.success() {
         let stderr = String::from_utf8_lossy(&output.stderr);
@@ -600,9 +604,7 @@ fn run_gh(args: &[&str]) -> Result<String, String> {
 /// the GraphQL response carried errors next to usable data (for example a
 /// PR in an org whose SSO the token is not authorized for).
 fn run_gh_graphql(args: &[&str]) -> Result<String, String> {
-    let output = Command::new("gh")
-        .args(args)
-        .output()
+    let output = output_within(Command::new("gh").args(args), GH_TIMEOUT)
         .map_err(|e| crate::tools::explain_gh_failure(Some(&e), ""))?;
     let stdout = String::from_utf8_lossy(&output.stdout).into_owned();
     if output.status.success() || has_data(&stdout) {
