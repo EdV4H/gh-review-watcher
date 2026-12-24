@@ -4,11 +4,12 @@
 版の付け方は [Semantic Versioning](https://semver.org/lang/ja/) に沿います。
 `vX.Y.Z` のタグを打つと、その版の節がリリースノートになります（`.github/workflows/release.yml`）。
 
-## [Unreleased]
+## [0.1.4] - 2026-12-25
 
 ### 追加
 
 - まとめがまだ無い PR では、まとめ画面に GitHub の説明（Description）、変更の大きさ、ブランチ、変更ファイルを出す
+- 最初から入っている設定（`examples/config.starter.toml`）に、まとめを作る前でも押せる「まとめなしで Approve」を足した。自分の `config.toml` を使っている場合は、同じ `[[actions]]` を足すと出る
 
 ## [0.1.3] - 2026-12-25
 
