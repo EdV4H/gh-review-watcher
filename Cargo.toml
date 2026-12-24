@@ -8,6 +8,7 @@ edition = "2021"
 license = "MIT"
 
 [workspace.dependencies]
+libc = "0.2"
 ghrw-proto = { path = "crates/ghrw-proto" }
 ghrw-core = { path = "crates/ghrw-core" }
 ghrw-daemon = { path = "crates/ghrw-daemon" }

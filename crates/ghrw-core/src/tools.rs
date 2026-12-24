@@ -59,9 +59,12 @@ pub fn missing_tool_warnings(cfg: &Config, path: &str) -> Vec<String> {
 }
 
 /// A message for a failed `gh` call that says what to do. `spawn_failed`
-/// is the error from starting the process, if it did not start.
+/// is the error from starting the process or from giving up on it.
 pub fn explain_gh_failure(spawn_failed: Option<&std::io::Error>, stderr: &str) -> String {
     if let Some(e) = spawn_failed {
+        if e.kind() == std::io::ErrorKind::TimedOut {
+            return format!("gh から返事がありませんでした。次の取得でやり直します（{e}）");
+        }
         return if e.kind() == std::io::ErrorKind::NotFound {
             "gh（GitHub CLI）が見つかりません。brew install gh で入れて、gh auth login でログインしてください".to_string()
         } else {
@@ -85,6 +88,12 @@ pub fn explain_gh_failure(spawn_failed: Option<&std::io::Error>, stderr: &str) -
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_hung_gh_is_reported_as_such() {
+        let e = std::io::Error::new(std::io::ErrorKind::TimedOut, "no answer within 60 seconds");
+        assert!(explain_gh_failure(Some(&e), "").contains("返事がありません"));
+    }
 
     #[test]
     fn finds_executables_only() {

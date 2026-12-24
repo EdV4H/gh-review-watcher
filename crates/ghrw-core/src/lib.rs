@@ -11,6 +11,7 @@ pub mod config;
 pub mod github;
 pub mod log;
 pub mod poll;
+mod process;
 pub mod rules;
 pub mod status;
 pub mod store;
