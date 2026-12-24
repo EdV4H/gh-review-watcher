@@ -34,6 +34,12 @@ final class BoardModel: ObservableObject {
     @Published var summaryOnly = false {
         didSet { selected = 0 }
     }
+    /// Search text, author and repository.
+    @Published var narrow = Narrow() {
+        didSet { if narrow != oldValue { selected = 0 } }
+    }
+    /// The search field has the keyboard, so plain letters are text.
+    @Published var searching = false
     /// Index of the highlighted row in `rows` (keyboard selection).
     @Published var selected = 0
     /// The global shortcut, or why it is not there; shown in the footer.
@@ -90,16 +96,28 @@ final class BoardModel: ObservableObject {
         if state != daemonState { daemonState = state }
     }
 
-    /// For the menu bar: not narrowed by the time filter.
+    /// For the menu bar: not narrowed by any filter.
     var needsMeCount: Int { snapshot.count(in: .today) }
 
-    /// The rows of the current tab under the time filter.
-    var rows: [Pr] { snapshot.rows(in: tab, filter: filter, summaryOnly: summaryOnly) }
+    /// The rows of the current tab under the filters.
+    var rows: [Pr] { snapshot.rows(in: tab, filter: filter, summaryOnly: summaryOnly, narrow: narrow) }
 
-    func count(in tab: Tab) -> Int { snapshot.count(in: tab, filter: filter, summaryOnly: summaryOnly) }
+    var autoRows: [AutoAction] { snapshot.autoRows(narrow: narrow) }
+
+    func count(in tab: Tab) -> Int {
+        snapshot.count(in: tab, filter: filter, summaryOnly: summaryOnly, narrow: narrow)
+    }
+
+    var authorChoices: [NarrowChoice] {
+        snapshot.authors(in: tab, filter: filter, summaryOnly: summaryOnly, narrow: narrow)
+    }
+
+    var repoChoices: [NarrowChoice] {
+        snapshot.repos(in: tab, filter: filter, summaryOnly: summaryOnly, narrow: narrow)
+    }
 
     func moveSelection(_ delta: Int) {
-        let n = tab == .auto ? snapshot.autoActions.count : rows.count
+        let n = tab == .auto ? autoRows.count : rows.count
         guard n > 0 else { return }
         selected = min(max(selected + delta, 0), n - 1)
     }
@@ -340,7 +358,7 @@ final class BoardModel: ObservableObject {
             if summaryID != nil && summaryPr == nil { summaryID = nil }
             pollError = nil
             refreshing = false
-            let n = tab == .auto ? snap.autoActions.count : rows.count
+            let n = tab == .auto ? autoRows.count : rows.count
             if selected >= n { selected = max(n - 1, 0) }
         case .event(let event):
             if let n = GhrwKit.notice(for: event) { notifier.post(n) }

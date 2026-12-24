@@ -86,8 +86,8 @@ extension Snapshot {
     /// The rows of a tab: ones that need the viewer first, then by status,
     /// then most recently updated. Same order as the TUI.
     public func rows(in tab: Tab, filter: TimeFilter = .all, summaryOnly: Bool = false,
-                     now: Date = Date()) -> [Pr] {
-        prs.filter { passes($0, tab, filter, summaryOnly, now) }.sorted { a, b in
+                     narrow: Narrow = Narrow(), now: Date = Date()) -> [Pr] {
+        prs.filter { passes($0, tab, filter, summaryOnly, now) && narrow.matches($0) }.sorted { a, b in
             if a.needsMe != b.needsMe { return a.needsMe }
             let ra = a.status.flatMap { statusOrder.firstIndex(of: $0) } ?? Int.max
             let rb = b.status.flatMap { statusOrder.firstIndex(of: $0) } ?? Int.max
@@ -98,10 +98,10 @@ extension Snapshot {
 
     /// The auto tab is a history and is not filtered by time, like the TUI.
     public func count(in tab: Tab, filter: TimeFilter = .all, summaryOnly: Bool = false,
-                      now: Date = Date()) -> Int {
+                      narrow: Narrow = Narrow(), now: Date = Date()) -> Int {
         tab == .auto
-            ? autoActions.count
-            : prs.filter { passes($0, tab, filter, summaryOnly, now) }.count
+            ? autoRows(narrow: narrow).count
+            : prs.filter { passes($0, tab, filter, summaryOnly, now) && narrow.matches($0) }.count
     }
 
     /// `summaryOnly` keeps PRs Claude has written a summary for (the TUI's `s`).
