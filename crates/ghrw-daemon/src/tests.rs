@@ -393,7 +393,8 @@ async fn select_runs_on_select() {
         ServerMsg::Ack { ok: true, .. }
     ));
     for _ in 0..50 {
-        if marker.exists() {
+        // The shell creates the file before the command writes to it.
+        if std::fs::read_to_string(&marker).is_ok_and(|s| s.ends_with('\n')) {
             break;
         }
         tokio::time::sleep(Duration::from_millis(100)).await;
@@ -416,6 +417,11 @@ async fn stale_socket_file_is_replaced() {
     let path = dir.join("d.sock");
     drop(std::os::unix::net::UnixListener::bind(&path).unwrap());
     assert!(path.exists());
+    // Other tests start commands meanwhile, and a child just forked holds a
+    // copy of the listener until it execs. The socket is stale after that.
+    while std::os::unix::net::UnixStream::connect(&path).is_ok() {
+        tokio::time::sleep(Duration::from_millis(5)).await;
+    }
     claim_socket(&path).await.unwrap();
     assert!(!path.exists());
     let _ = std::fs::remove_dir_all(&dir);
