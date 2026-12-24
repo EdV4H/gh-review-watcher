@@ -55,12 +55,12 @@ struct BoardView: View {
     @ViewBuilder private var content: some View {
         switch model.link {
         case .down(let why):
-            Placeholder(text: why, detail: DaemonAgent.isBundled
-                ? "下の「daemon を動かす」をオンにするか、`gh-review-watcher daemon` を起動してください。3 秒ごとにつなぎ直します。"
-                : "`gh-review-watcher daemon` を起動してください。3 秒ごとにつなぎ直します。")
+            DaemonDown(why: why, model: model)
         case .incompatible(let v):
             Placeholder(text: "daemon のプロトコル版が違います（daemon: \(v)、アプリ: \(protocolVersion)）",
-                        detail: "daemon とアプリを同じ版にそろえてください。")
+                        detail: model.daemonFacts.canRestart
+                            ? "前の版の daemon が残っています。左下の状態から「再起動」してください。"
+                            : "daemon とアプリを同じ版にそろえてください。")
         case .connecting:
             Placeholder(text: "接続中…", detail: nil)
         case .connected:
@@ -316,7 +316,11 @@ struct Footer: View {
             if let n = model.notice {
                 Text(n).foregroundStyle(.secondary)
             }
+            if let command = model.daemonConfirm {
+                DaemonConfirm(command: command, model: model)
+            }
             HStack {
+                DaemonMenu(model: model)
                 if case .connected = model.link, let t = parseTime(model.snapshot.polledAt) {
                     Text("更新 \(t, style: .relative) 前")
                 }
@@ -324,7 +328,6 @@ struct Footer: View {
                 if let hint = model.hotkeyHint {
                     Text(hint).foregroundStyle(.secondary)
                 }
-                DaemonAgentToggle()
                 LoginItemToggle()
                 Button("取り直す") { model.refresh() }
                     .disabled(model.link == .connecting)

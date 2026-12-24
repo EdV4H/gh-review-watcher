@@ -63,6 +63,7 @@ final class ProtocolTests: XCTestCase {
         XCTAssertEqual(snap.actions, ["Open in browser"])
         XCTAssertTrue(snap.hasOnSelect)
         XCTAssertTrue(snap.hasSubmitReview)
+        XCTAssertEqual(snap.interval, 120)
         XCTAssertEqual(snap.warnings.count, 1)
         XCTAssertNotNil(parseTime(snap.polledAt))
 

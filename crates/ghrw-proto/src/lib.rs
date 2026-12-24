@@ -169,6 +169,9 @@ pub enum ServerMsg {
         /// does something (inline comments from a summary).
         #[serde(default)]
         has_submit_review: bool,
+        /// Seconds between polls, so a client can tell when they stopped.
+        #[serde(default)]
+        interval: u64,
     },
     Event {
         // Boxed only to keep `ServerMsg` small; the JSON is the same.
@@ -271,6 +274,7 @@ mod tests {
                 actions: vec!["Approve".into()],
                 has_on_select: false,
                 has_submit_review: false,
+                interval: 0,
             },
             ServerMsg::Event {
                 event: Box::new(Event::StatusChanged {
@@ -387,6 +391,7 @@ mod tests {
                 actions: vec!["Open in browser".into()],
                 has_on_select: true,
                 has_submit_review: true,
+                interval: 120,
             },
             ServerMsg::Event {
                 event: Box::new(Event::NewPr { pr: full.clone() }),

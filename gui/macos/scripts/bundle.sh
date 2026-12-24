@@ -3,7 +3,7 @@
 # Notifications and "launch at login" need the bundle; `swift run` has none.
 #
 # The app also carries the daemon and the example scripts, so opening it is
-# enough (the "daemon を動かす" toggle registers a launchd agent):
+# enough (the app registers a launchd agent):
 #   Contents/MacOS/gh-review-watcher                     the Rust binary
 #   Contents/Library/LaunchAgents/<label>.plist          runs `gh-review-watcher daemon`
 #   Contents/Resources/scripts/auto-review, ...          examples/scripts without .sh

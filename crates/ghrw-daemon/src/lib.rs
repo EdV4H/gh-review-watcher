@@ -280,6 +280,7 @@ fn snapshot_msg(
         actions: config.actions.iter().map(|a| a.name.clone()).collect(),
         has_on_select: config.on_select.is_some(),
         has_submit_review: config.submit_review.is_some(),
+        interval: config.interval,
     }
 }
 

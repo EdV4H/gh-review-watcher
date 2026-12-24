@@ -55,27 +55,8 @@ struct SummaryView: View {
                     .font(.caption)
                     .foregroundStyle(.orange)
             }
-            if pr.isRunning {
-                HStack(spacing: 6) {
-                    ProgressView().controlSize(.small)
-                    Text(runningText).font(.caption).foregroundStyle(.secondary)
-                }
-            }
-            if canInline {
-                Button { model.inlineMode = true } label: {
-                    Text("指摘を選んでインラインコメントで送る…").frame(maxWidth: .infinity)
-                }
-                .buttonStyle(.bordered)
-                .help("指摘ごとに該当行へコメントします。文面は送る前に直せます")
-                .disabled(pr.isRunning)
-            }
-            Buttons(pr: pr, model: model)
+            CommandButton(pr: pr, canInline: canInline, model: model)
         }
-    }
-
-    private var runningText: String {
-        let names = pr.running.map { $0 == Pr.submitReview ? "レビューの送信" : "「\($0)」" }
-        return "\(names.joined(separator: "、"))を実行中… 終わると自動で更新されます"
     }
 
     private var meta: String {
@@ -240,42 +221,81 @@ struct SeverityBadge: View {
     }
 }
 
-/// The PR's `[[actions]]`; the one the verdict recommends is filled in.
-private struct Buttons: View {
+/// Everything that can be done with the PR in one control: pressing it does
+/// the likely thing (what the verdict recommends), the arrow has the rest.
+private struct CommandButton: View {
     let pr: Pr
+    let canInline: Bool
     @ObservedObject var model: BoardModel
 
     var body: some View {
-        if pr.actions.isEmpty {
-            Text("この PR に出せるボタンはありません（`[[actions]]` の `when` を確認してください）。")
+        if pr.isRunning {
+            HStack(spacing: 6) {
+                ProgressView().controlSize(.small)
+                Text(runningText).lineLimit(1)
+            }
+            .padding(.vertical, 6)
+            .frame(maxWidth: .infinity)
+            .background(Color.primary.opacity(0.07), in: RoundedRectangle(cornerRadius: 6))
+            .help("終わると自動で更新されます")
+        } else if let commands = PrCommands(actions: pr.actions, recommended: pr.recommendedAction,
+                                            canInline: canInline) {
+            split(commands)
+        } else {
+            Text("この PR に出せる操作はありません（`[[actions]]` の `when` を確認してください）。")
                 .font(.caption)
                 .foregroundStyle(.secondary)
-        } else {
-            LazyVGrid(columns: [GridItem(.adaptive(minimum: 150), spacing: 6)], alignment: .leading, spacing: 6) {
-                ForEach(pr.actions, id: \.self) { name in
-                    if name == pr.recommendedAction {
-                        Button { model.run(action: name, on: pr) } label: { label(name) }
-                            .buttonStyle(.borderedProminent)
-                            .help("判定ファイルのおすすめ")
-                    } else {
-                        Button { model.run(action: name, on: pr) } label: { label(name) }
-                            .buttonStyle(.bordered)
-                    }
-                }
-            }
-            // One thing at a time per PR: the rest wait until it ends.
-            .disabled(pr.isRunning)
         }
     }
 
-    private func label(_ name: String) -> some View {
-        HStack(spacing: 4) {
-            if pr.running.contains(name) {
-                ProgressView().controlSize(.small)
+    private func split(_ commands: PrCommands) -> some View {
+        let fill = commands.isRecommended ? Color.accentColor : Color.primary.opacity(0.1)
+        let text = commands.isRecommended ? Color.white : Color.primary
+        return HStack(spacing: 0) {
+            Button { run(commands.primary) } label: {
+                Text(commands.primary.title)
+                    .lineLimit(1)
+                    .padding(.vertical, 6)
+                    .frame(maxWidth: .infinity)
+                    .contentShape(Rectangle())
             }
-            Text(name).lineLimit(1)
+            .buttonStyle(.plain)
+            .help(commands.isRecommended ? "Claude のおすすめ" : "")
+            if !commands.others.isEmpty {
+                Rectangle().fill(text.opacity(0.3)).frame(width: 1, height: 16)
+                Menu {
+                    ForEach(commands.others, id: \.self) { c in
+                        if c == .inline { Divider() }
+                        Button(c.title) { run(c) }
+                    }
+                } label: {
+                    Image(systemName: "chevron.down")
+                        .imageScale(.small)
+                        .frame(width: 32, height: 26)
+                        .contentShape(Rectangle())
+                }
+                .menuStyle(.button)
+                .buttonStyle(.plain)
+                .menuIndicator(.hidden)
+                .fixedSize()
+                .help("ほかの操作")
+                .accessibilityLabel("ほかの操作")
+            }
         }
-        .frame(maxWidth: .infinity)
+        .foregroundStyle(text)
+        .background(fill, in: RoundedRectangle(cornerRadius: 6))
+    }
+
+    private func run(_ command: PrCommand) {
+        switch command {
+        case .action(let name): model.run(action: name, on: pr)
+        case .inline: model.inlineMode = true
+        }
+    }
+
+    private var runningText: String {
+        let names = pr.running.map { $0 == Pr.submitReview ? "レビューの送信" : "「\($0)」" }
+        return "\(names.joined(separator: "、"))を実行中…"
     }
 }
 
