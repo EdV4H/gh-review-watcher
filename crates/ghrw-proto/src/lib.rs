@@ -54,6 +54,9 @@ pub struct Pr {
     /// action lists what it stands for in `recommend`).
     #[serde(default)]
     pub recommended_action: Option<String>,
+    /// The one of `actions` that makes the PR's summary.
+    #[serde(default)]
+    pub summary_action: Option<String>,
     /// Merge method (`MERGE`, `SQUASH` or `REBASE`) when GitHub's auto-merge
     /// is on for this PR.
     #[serde(default)]
@@ -353,6 +356,7 @@ mod tests {
             }),
             actions: vec!["Approve".into(), "まとめコメント".into()],
             recommended_action: Some("まとめコメント".into()),
+            summary_action: Some("まとめを作る".into()),
             auto_merge: Some("SQUASH".into()),
             running: vec!["Approve".into()],
         };

@@ -155,9 +155,15 @@ fn classify_review(pr: &PullRequest, login: &str) -> Status {
         .verdict
         .as_ref()
         .is_some_and(|v| v.state == VerdictState::Done && v.is_for(&pr.detail.head_sha));
+    // Under an automatic policy a finished summary with no review on this
+    // head is one automation will not send: it was only asked for a summary,
+    // or sending failed. With a review on it, GitHub is just catching up.
+    let unsent = verdict_on_head
+        && my_review(pr, login).and_then(|r| r.commit.as_deref()) != Some(&*pr.detail.head_sha);
     match pr.policy {
         // comment_only leaves the approval to the viewer once Claude is done.
         Some(Policy::CommentOnly) if verdict_on_head => return Status::Decide,
+        Some(p) if p.is_auto() && unsent => return Status::Decide,
         Some(p) if p.is_auto() => return Status::Auto,
         _ => {}
     }
@@ -168,13 +174,16 @@ fn classify_review(pr: &PullRequest, login: &str) -> Status {
     }
 }
 
-fn classify_review_base(pr: &PullRequest, login: &str) -> Status {
-    let d = &pr.detail;
-    let mine = d
+fn my_review<'a>(pr: &'a PullRequest, login: &str) -> Option<&'a crate::github::Review> {
+    pr.detail
         .reviews
         .iter()
-        .find(|r| is(login, &r.author) && r.state != "PENDING" && r.state != "DISMISSED");
-    let Some(review) = mine else {
+        .find(|r| is(login, &r.author) && r.state != "PENDING" && r.state != "DISMISSED")
+}
+
+fn classify_review_base(pr: &PullRequest, login: &str) -> Status {
+    let d = &pr.detail;
+    let Some(review) = my_review(pr, login) else {
         return Status::New;
     };
     // Submitting a review clears the request, so a request that exists now
@@ -496,7 +505,23 @@ mod tests {
             Policy::CommentThenApprove,
             verdict(VerdictState::Done, "head"),
         );
-        assert_eq!(classify(&p, ME), Some(Status::Auto), "approves by itself");
+        assert_eq!(classify(&p, ME), Some(Status::Decide), "summary only");
+        let p = with(
+            rv(true, vec![review("me", "COMMENTED", "old")]),
+            Policy::CommentThenApprove,
+            verdict(VerdictState::Done, "head"),
+        );
+        assert_eq!(classify(&p, ME), Some(Status::Decide), "nothing sent yet");
+        let p = with(
+            rv(true, vec![review("me", "APPROVED", "head")]),
+            Policy::CommentThenApprove,
+            verdict(VerdictState::Done, "head"),
+        );
+        assert_eq!(
+            classify(&p, ME),
+            Some(Status::Auto),
+            "sent; the request has not cleared yet"
+        );
     }
 
     #[test]

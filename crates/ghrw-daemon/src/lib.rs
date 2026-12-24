@@ -265,6 +265,10 @@ fn snapshot_msg(
                     .filter(|a| a.matches(pr, None))
                     .collect();
                 w.recommended_action = recommended(pr, &usable);
+                w.summary_action = usable
+                    .iter()
+                    .find(|a| a.makes_summary())
+                    .map(|a| a.name.clone());
                 w.actions = usable.iter().map(|a| a.name.clone()).collect();
                 w.running = running
                     .iter()

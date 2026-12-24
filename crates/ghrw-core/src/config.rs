@@ -54,12 +54,20 @@ pub struct ActionCommand {
     pub when: Option<When>,
     /// For `[[actions]]`: the clients highlight this button when the PR's
     /// verdict recommends one of these (`approve`, `comment`,
-    /// `request_changes`).
+    /// `request_changes`). `summary` marks the action that makes a summary.
     #[serde(default)]
     pub recommend: Vec<String>,
 }
 
 impl ActionCommand {
+    /// Running this makes the PR's summary: marked so, or the bundled
+    /// `auto-review ... report`.
+    pub fn makes_summary(&self) -> bool {
+        self.recommend.iter().any(|r| r == "summary")
+            || (self.command.contains("auto-review ")
+                && self.command.split_whitespace().any(|w| w == "report"))
+    }
+
     pub fn matches(&self, pr: &PullRequest, prev_status: Option<Status>) -> bool {
         self.when
             .as_ref()
@@ -115,6 +123,11 @@ fn one_or_many<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Vec<String>, D:
 }
 
 impl When {
+    /// Asks for PRs that automation is to handle (`to = "auto"`).
+    pub fn wants_auto(&self) -> bool {
+        self.status.iter().any(|s| s == Status::Auto.id())
+    }
+
     pub fn matches(&self, pr: &PullRequest, prev_status: Option<Status>) -> bool {
         fn ok(list: &[String], value: Option<&str>) -> bool {
             list.is_empty() || value.is_some_and(|v| list.iter().any(|x| x == v))
@@ -322,7 +335,9 @@ mod tests {
             ];
             assert!(known.iter().any(|k| a.command.contains(k)), "{}", a.command);
         }
-        assert!(cfg.actions.iter().any(|a| a.name == "まとめを作る"));
+        let makes: Vec<_> = cfg.actions.iter().filter(|a| a.makes_summary()).collect();
+        assert_eq!(makes.len(), 1);
+        assert_eq!(makes[0].name, "まとめを作る");
     }
 
     #[test]

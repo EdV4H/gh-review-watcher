@@ -16,19 +16,26 @@ public enum PrCommand: Hashable {
 /// What the summary screen's single button does when pressed, and what its
 /// menu holds.
 public struct PrCommands: Equatable {
-    public var primary: PrCommand
+    /// The obvious next step: what the verdict recommends, or making a
+    /// summary when there is none. Nil when nothing stands out; the button
+    /// then only opens the menu, so a stray click runs nothing.
+    public var primary: PrCommand?
     /// `primary` is what the verdict recommends.
     public var isRecommended: Bool
     public var others: [PrCommand]
 
     /// Nil when there is nothing to do with the PR.
-    public init?(actions: [String], recommended: String?, canInline: Bool) {
-        var all = actions.map(PrCommand.action)
+    public init?(_ pr: Pr, canInline: Bool) {
+        var all = pr.actions.map(PrCommand.action)
         if canInline { all.append(.inline) }
-        let pick = recommended.map(PrCommand.action).flatMap { all.contains($0) ? $0 : nil }
-        guard let primary = pick ?? all.first else { return nil }
+        guard !all.isEmpty else { return nil }
+        func usable(_ name: String?) -> PrCommand? {
+            name.map(PrCommand.action).flatMap { all.contains($0) ? $0 : nil }
+        }
+        let recommended = usable(pr.recommendedAction)
+        let primary = recommended ?? usable(pr.neededSummaryAction)
         self.primary = primary
-        isRecommended = pick != nil
+        isRecommended = recommended != nil
         others = all.filter { $0 != primary }
     }
 }
