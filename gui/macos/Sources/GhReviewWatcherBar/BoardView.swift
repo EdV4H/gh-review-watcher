@@ -48,6 +48,8 @@ struct BoardView: View {
             }
         }
 
+        NarrowBar(model: model)
+
         content
             .frame(minHeight: 120, idealHeight: 420, maxHeight: 440)
     }
@@ -65,10 +67,12 @@ struct BoardView: View {
             Placeholder(text: "接続中…", detail: nil)
         case .connected:
             if model.tab == .auto {
-                AutoList(actions: model.snapshot.autoActions, selected: model.selected, open: model.open)
+                AutoList(actions: model.autoRows, narrowed: !model.narrow.isEmpty, selected: model.selected, open: model.open)
             } else {
                 let rows = model.rows
-                if rows.isEmpty {
+                if rows.isEmpty && !model.narrow.isEmpty {
+                    Placeholder(text: "絞り込みに合う PR はありません", detail: "「解除」で全部出ます。")
+                } else if rows.isEmpty {
                     Placeholder(text: model.summaryOnly ? "まとめのある PR はありません"
                                     : model.tab == .today ? "今やることはありません" : "PR はありません",
                                 detail: model.summaryOnly ? "「まとめあり」を外すと全部出ます（s）。" : nil)
@@ -123,14 +127,16 @@ struct PrRow: View {
             VStack(alignment: .leading, spacing: 2) {
                 Text(pr.title).lineLimit(2)
                 HStack(spacing: 6) {
-                    Text("\(pr.repo)#\(pr.number)")
-                    Text(pr.author)
-                    if let rule = pr.rule {
-                        Text(ruleText(rule)).foregroundStyle(rule.expired ? Color.orange : Color.secondary)
-                    }
+                    // Number and author are always whole; the rest gives way.
+                    Text(verbatim: "#\(pr.number)").fontWeight(.semibold).fixedSize()
+                    Text(pr.author).foregroundStyle(.primary).fixedSize()
+                    Text(pr.repoName).truncationMode(.middle).layoutPriority(1).help(pr.repo)
                     if let v = pr.verdict { Text(verdictText(v)) }
                     if let t = parseTime(pr.updatedAt) {
                         Text(t, style: .relative)
+                    }
+                    if let rule = pr.rule {
+                        Text(ruleText(rule)).foregroundStyle(rule.expired ? Color.orange : Color.secondary)
                     }
                 }
                 .font(.caption)
@@ -199,6 +205,9 @@ struct PrRow: View {
         if pr.kind != "assigned" {
             Button("まとめを見る（Enter）") { model.openSummary(pr) }
         }
+        Divider()
+        Button("この作者で絞る（\(pr.author)）") { model.narrow.author = pr.author }
+        Button("このリポジトリで絞る（\(pr.repoName)）") { model.narrow.repo = pr.repo }
         if !pr.actions.isEmpty {
             Divider()
             ForEach(pr.actions, id: \.self) { name in
@@ -266,12 +275,13 @@ struct StatusBadge: View {
 
 struct AutoList: View {
     let actions: [AutoAction]
+    let narrowed: Bool
     let selected: Int
     let open: (String) -> Void
 
     var body: some View {
         if actions.isEmpty {
-            Placeholder(text: "自動で進めたものはまだありません", detail: nil)
+            Placeholder(text: narrowed ? "絞り込みに合うものはありません" : "自動で進めたものはまだありません", detail: nil)
         } else {
             ScrollView {
                 LazyVStack(alignment: .leading, spacing: 6) {
@@ -341,7 +351,8 @@ struct Footer: View {
 
 /// The TUI's keys, as invisible buttons with keyboard shortcuts: j/k and
 /// arrows move, Enter / Space open the summary, o runs on_select (or opens),
-/// 1-4 switch tabs, Tab cycles the time filter, r refreshes. Right-click
+/// 1-4 switch tabs, Tab cycles the time filter, / searches, Esc drops the
+/// search and the author / repository filters, r refreshes. Right-click
 /// covers the TUI's `a` and `R`. In the summary, Esc / Delete / Space go back;
 /// on the inline screen only Esc does, so typing is left alone.
 struct KeyCommands: View {
@@ -357,7 +368,14 @@ struct KeyCommands: View {
                 key(.delete) { model.back() }
                 key(.space) { model.back() }
                 key("r") { model.refresh() }
+            } else if model.searching {
+                // Typing: Enter and Esc are the field's own.
+                EmptyView()
             } else {
+                key("/") { model.searching = true }
+                if !model.narrow.isEmpty {
+                    key(.escape) { model.narrow = Narrow() }
+                }
                 key("j") { model.moveSelection(1) }
                 key(.downArrow) { model.moveSelection(1) }
                 key("k") { model.moveSelection(-1) }

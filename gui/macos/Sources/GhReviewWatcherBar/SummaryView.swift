@@ -39,7 +39,7 @@ struct SummaryView: View {
                 StatusBadge(pr: pr)
                 VStack(alignment: .leading, spacing: 2) {
                     Text(pr.title).font(.headline).lineLimit(3).textSelection(.enabled)
-                    Text(meta).font(.caption).foregroundStyle(.secondary).lineLimit(1)
+                    Text(meta).font(.caption).foregroundStyle(.secondary).lineLimit(2)
                 }
             }
 
@@ -60,7 +60,7 @@ struct SummaryView: View {
     }
 
     private var meta: String {
-        var parts = ["\(pr.repo)#\(pr.number)", pr.author]
+        var parts = ["#\(pr.number)", pr.author, pr.repo]
         if let v = pr.verdict, !v.reviewedSha.isEmpty {
             parts.append("レビュー対象 \(short(v.reviewedSha))")
             if pr.summaryIsStale { parts.append("head \(short(pr.headSha))") }

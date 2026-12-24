@@ -105,6 +105,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     /// Under the icon, or in a panel when the icon cannot be seen.
     private func open() {
         guard !isOpen else { return }
+        model.searching = false
         if iconIsVisible {
             showPopover()
         } else {
@@ -117,6 +118,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
     private func showPopover() {
         guard let button = statusItem?.button else { return }
+        model.searching = false
         // Come to the front so the popover takes keys (j/k, Enter, ...).
         NSApp.activate(ignoringOtherApps: true)
         popover.show(relativeTo: button.bounds, of: button, preferredEdge: .minY)
