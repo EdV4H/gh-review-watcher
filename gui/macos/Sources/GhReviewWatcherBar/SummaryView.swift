@@ -238,9 +238,12 @@ private struct CommandButton: View {
             .frame(maxWidth: .infinity)
             .background(Color.primary.opacity(0.07), in: RoundedRectangle(cornerRadius: 6))
             .help("終わると自動で更新されます")
-        } else if let commands = PrCommands(actions: pr.actions, recommended: pr.recommendedAction,
-                                            canInline: canInline) {
-            split(commands)
+        } else if let commands = PrCommands(pr, canInline: canInline) {
+            if let primary = commands.primary {
+                split(primary, commands)
+            } else {
+                menuOnly(commands)
+            }
         } else {
             Text("この PR に出せる操作はありません（`[[actions]]` の `when` を確認してください）。")
                 .font(.caption)
@@ -248,12 +251,10 @@ private struct CommandButton: View {
         }
     }
 
-    private func split(_ commands: PrCommands) -> some View {
-        let fill = commands.isRecommended ? Color.accentColor : Color.primary.opacity(0.1)
-        let text = commands.isRecommended ? Color.white : Color.primary
-        return HStack(spacing: 0) {
-            Button { run(commands.primary) } label: {
-                Text(commands.primary.title)
+    private func split(_ primary: PrCommand, _ commands: PrCommands) -> some View {
+        HStack(spacing: 0) {
+            Button { run(primary) } label: {
+                Text(primary.title)
                     .lineLimit(1)
                     .padding(.vertical, 6)
                     .frame(maxWidth: .infinity)
@@ -262,13 +263,8 @@ private struct CommandButton: View {
             .buttonStyle(.plain)
             .help(commands.isRecommended ? "Claude のおすすめ" : "")
             if !commands.others.isEmpty {
-                Rectangle().fill(text.opacity(0.3)).frame(width: 1, height: 16)
-                Menu {
-                    ForEach(commands.others, id: \.self) { c in
-                        if c == .inline { Divider() }
-                        Button(c.title) { run(c) }
-                    }
-                } label: {
+                Rectangle().fill(Color.white.opacity(0.3)).frame(width: 1, height: 16)
+                Menu { items(commands) } label: {
                     Image(systemName: "chevron.down")
                         .imageScale(.small)
                         .frame(width: 32, height: 26)
@@ -282,8 +278,31 @@ private struct CommandButton: View {
                 .accessibilityLabel("ほかの操作")
             }
         }
-        .foregroundStyle(text)
-        .background(fill, in: RoundedRectangle(cornerRadius: 6))
+        .foregroundStyle(Color.white)
+        .background(Color.accentColor, in: RoundedRectangle(cornerRadius: 6))
+    }
+
+    private func menuOnly(_ commands: PrCommands) -> some View {
+        Menu { items(commands) } label: {
+            HStack(spacing: 6) {
+                Text("操作を選ぶ")
+                Image(systemName: "chevron.down").imageScale(.small)
+            }
+            .padding(.vertical, 6)
+            .frame(maxWidth: .infinity)
+            .contentShape(Rectangle())
+        }
+        .menuStyle(.button)
+        .buttonStyle(.plain)
+        .menuIndicator(.hidden)
+        .background(Color.primary.opacity(0.1), in: RoundedRectangle(cornerRadius: 6))
+    }
+
+    @ViewBuilder private func items(_ commands: PrCommands) -> some View {
+        ForEach(commands.others, id: \.self) { c in
+            if c == .inline { Divider() }
+            Button(c.title) { run(c) }
+        }
     }
 
     private func run(_ command: PrCommand) {

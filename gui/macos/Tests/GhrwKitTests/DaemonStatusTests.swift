@@ -72,22 +72,40 @@ final class DaemonStatusTests: XCTestCase {
 }
 
 final class PrCommandsTests: XCTestCase {
-    func testTheRecommendedActionIsThePrimaryOne() {
-        let c = PrCommands(actions: ["まとめを作る", "Approve", "見送り"], recommended: "Approve", canInline: true)
-        XCTAssertEqual(c?.primary, .action("Approve"))
-        XCTAssertEqual(c?.isRecommended, true)
-        XCTAssertEqual(c?.others, [.action("まとめを作る"), .action("見送り"), .inline])
+    private func pr(_ actions: [String], recommended: String? = nil, verdict: Verdict? = nil) -> Pr {
+        Pr(repo: "o/r", number: 1, headSha: "h", verdict: verdict, actions: actions,
+           recommendedAction: recommended, summaryAction: actions.first { $0 == "まとめを作る" })
     }
 
-    func testWithoutARecommendationTheFirstActionLeads() {
-        let c = PrCommands(actions: ["まとめを作る", "Rebase"], recommended: nil, canInline: false)
-        XCTAssertEqual(c?.primary, .action("まとめを作る"))
-        XCTAssertEqual(c?.isRecommended, false)
-        XCTAssertEqual(PrCommands(actions: ["a"], recommended: "gone", canInline: false)?.primary, .action("a"))
+    func testTheRecommendedActionIsThePrimaryOne() {
+        let c = PrCommands(pr(["Rebase", "まとめを作る", "Approve"], recommended: "Approve",
+                              verdict: Verdict(state: "done", reviewedSha: "h")), canInline: true)
+        XCTAssertEqual(c?.primary, .action("Approve"))
+        XCTAssertEqual(c?.isRecommended, true)
+        XCTAssertEqual(c?.others, [.action("Rebase"), .action("まとめを作る"), .inline])
+    }
+
+    func testWithoutASummaryMakingOneLeads() {
+        for verdict in [nil, Verdict(state: "done", reviewedSha: "older")] {
+            let c = PrCommands(pr(["Rebase", "まとめを作る"], verdict: verdict), canInline: false)
+            XCTAssertEqual(c?.primary, .action("まとめを作る"))
+            XCTAssertEqual(c?.isRecommended, false)
+            XCTAssertEqual(c?.others, [.action("Rebase")])
+        }
+    }
+
+    func testNothingObviousOnlyOpensTheMenu() {
+        // Seen in real use: Rebase led only because it came first.
+        let done = PrCommands(pr(["Rebase", "まとめを作る"], verdict: Verdict(state: "done", reviewedSha: "h")),
+                              canInline: false)
+        XCTAssertNotNil(done)
+        XCTAssertNil(done?.primary)
+        XCTAssertEqual(done?.others, [.action("Rebase"), .action("まとめを作る")])
+        XCTAssertNil(PrCommands(pr(["Rebase"], recommended: "gone"), canInline: false)?.primary)
     }
 
     func testNothingToDo() {
-        XCTAssertNil(PrCommands(actions: [], recommended: nil, canInline: false))
-        XCTAssertEqual(PrCommands(actions: [], recommended: nil, canInline: true)?.primary, .inline)
+        XCTAssertNil(PrCommands(pr([]), canInline: false))
+        XCTAssertEqual(PrCommands(pr([]), canInline: true)?.others, [.inline])
     }
 }

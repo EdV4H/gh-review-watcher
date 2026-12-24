@@ -166,6 +166,8 @@ public struct Pr: Codable, Hashable, Identifiable {
     public var actions: [String]
     /// The one of `actions` the verdict recommends, to highlight.
     public var recommendedAction: String?
+    /// The one of `actions` that makes the summary.
+    public var summaryAction: String?
     /// Merge method (`MERGE`, `SQUASH`, `REBASE`) when GitHub's auto-merge is on.
     public var autoMerge: String?
     /// `[[actions]]` (or `Pr.submitReview`) the daemon is running on this PR.
@@ -184,6 +186,12 @@ public struct Pr: Codable, Hashable, Identifiable {
         return v.reviewedSha != headSha
     }
 
+    /// What to press to get a summary, when there is none for the head.
+    public var neededSummaryAction: String? {
+        if let v = verdict, v.state == "reviewing" || !summaryIsStale { return nil }
+        return summaryAction
+    }
+
     public init(
         repo: String, number: UInt64, title: String = "", author: String = "",
         url: String = "", updatedAt: String = "", labels: [String] = [],
@@ -191,7 +199,7 @@ public struct Pr: Codable, Hashable, Identifiable {
         needsMe: Bool = false, reviewRequested: Bool = false, assigned: Bool = false,
         headSha: String = "", policy: String? = nil, policyLabel: String? = nil,
         rule: RuleRef? = nil, verdict: Verdict? = nil, actions: [String] = [],
-        recommendedAction: String? = nil, autoMerge: String? = nil, running: [String] = []
+        recommendedAction: String? = nil, summaryAction: String? = nil, autoMerge: String? = nil, running: [String] = []
     ) {
         self.repo = repo
         self.number = number
@@ -213,6 +221,7 @@ public struct Pr: Codable, Hashable, Identifiable {
         self.verdict = verdict
         self.actions = actions
         self.recommendedAction = recommendedAction
+        self.summaryAction = summaryAction
         self.autoMerge = autoMerge
         self.running = running
     }
@@ -230,6 +239,7 @@ public struct Pr: Codable, Hashable, Identifiable {
         case policyLabel = "policy_label"
         case rule, verdict, actions
         case recommendedAction = "recommended_action"
+        case summaryAction = "summary_action"
         case autoMerge = "auto_merge"
         case running
     }
@@ -257,6 +267,7 @@ public struct Pr: Codable, Hashable, Identifiable {
         // Older daemons do not send it.
         actions = try c.decodeIfPresent([String].self, forKey: .actions) ?? []
         recommendedAction = try c.decodeIfPresent(String.self, forKey: .recommendedAction)
+        summaryAction = try c.decodeIfPresent(String.self, forKey: .summaryAction)
         autoMerge = try c.decodeIfPresent(String.self, forKey: .autoMerge)
         running = try c.decodeIfPresent([String].self, forKey: .running) ?? []
     }

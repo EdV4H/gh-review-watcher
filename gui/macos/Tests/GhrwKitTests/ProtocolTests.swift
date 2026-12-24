@@ -45,6 +45,7 @@ final class ProtocolTests: XCTestCase {
             problem: "p", impact: "i", suggestion: "s")])
         XCTAssertEqual(full.actions, ["Approve", "まとめコメント"])
         XCTAssertEqual(full.recommendedAction, "まとめコメント")
+        XCTAssertEqual(full.summaryAction, "まとめを作る")
         XCTAssertEqual(full.autoMerge, "SQUASH")
         XCTAssertEqual(full.running, ["Approve"])
         XCTAssertTrue(full.isRunning)

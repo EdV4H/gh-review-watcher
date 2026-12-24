@@ -7,6 +7,7 @@ use crate::config::{ActionCommand, Config};
 use crate::github::PullRequest;
 use crate::log::log;
 use crate::status::Status;
+use crate::verdict::VerdictState;
 use std::collections::{HashMap, HashSet};
 
 /// Identifies a PR across polls: `(owner/repo, number)`.
@@ -68,6 +69,8 @@ pub struct WatchState {
     /// PRs the last poll found newly in the hook scope, and ones that left it.
     pub last_new: Vec<PullRequest>,
     pub last_removed: Vec<PullRequest>,
+    /// The head automation was last asked to handle, per PR. Not saved.
+    auto_asked: HashMap<PrKey, String>,
 }
 
 fn run(pr: &PullRequest, act: &ActionCommand, prev_status: Option<Status>) -> Option<HookRun> {
@@ -85,6 +88,44 @@ impl WatchState {
 
     fn was_in_scope(&self, key: &PrKey) -> bool {
         self.prs.get(key).is_some_and(|p| p.in_hook_scope())
+    }
+
+    /// Automation is due on `pr`'s head, but no status change says so.
+    ///
+    /// A poll does not see everything: the author can push again before one
+    /// sees the last review (auto, then auto), and a PR can drop off the
+    /// searches' first page and come back with new commits. Without this
+    /// such a PR stays "auto" with nobody looking at it.
+    fn auto_is_due(&self, pr: &PullRequest) -> bool {
+        if pr.status != Some(Status::Auto) {
+            return false;
+        }
+        let head = &pr.detail.head_sha;
+        let done = pr
+            .verdict
+            .as_ref()
+            .is_some_and(|v| v.state == VerdictState::Done && v.is_for(head));
+        if done || head.is_empty() {
+            return false;
+        }
+        let key = key_of(pr);
+        if let Some(asked) = self.auto_asked.get(&key) {
+            return asked != head;
+        }
+        match self.prs.get(&key) {
+            // Back on the list. A new request goes to `on_new_pr`.
+            None => !pr.review_requested,
+            // After a restart: the head moved while nobody watched, or the
+            // verdict left is for an older one.
+            Some(prev) => prev.detail.head_sha != *head || pr.verdict.is_some(),
+        }
+    }
+
+    fn note_auto(&mut self, prs: &[PullRequest]) {
+        for pr in prs.iter().filter(|p| p.status == Some(Status::Auto)) {
+            self.auto_asked
+                .insert(key_of(pr), pr.detail.head_sha.clone());
+        }
     }
 
     /// Record the result of a successful poll and return the hooks to run.
@@ -117,6 +158,7 @@ impl WatchState {
             ));
             self.prs = current;
             self.seeded = true;
+            self.note_auto(all_prs);
             return plan;
         }
 
@@ -178,6 +220,34 @@ impl WatchState {
                 plan.on_status_change.extend(run(pr, act, prev.status));
             }
         }
+
+        // Hooks waiting for "auto" also run for a new head that automation
+        // still owes a review. Not a status change, so nothing else fires.
+        let asked: HashSet<PrKey> = self
+            .last_changes
+            .iter()
+            .map(|c| &c.pr)
+            .chain(self.last_new.iter().filter(|p| p.review_requested))
+            .map(key_of)
+            .collect();
+        for pr in all_prs {
+            if asked.contains(&key_of(pr)) || !self.auto_is_due(pr) {
+                continue;
+            }
+            log(&format!(
+                "Automation is due on {}#{} ({})",
+                pr.repo(),
+                pr.number,
+                pr.detail.head_sha
+            ));
+            for act in &config.on_status_change {
+                if act.when.as_ref().is_some_and(|w| w.wants_auto()) {
+                    plan.on_status_change
+                        .extend(run(pr, act, Some(Status::Auto)));
+                }
+            }
+        }
+        self.note_auto(all_prs);
 
         // on_poll: every requested PR, once per PR per hook.
         let requested: Vec<&PullRequest> =
@@ -414,6 +484,107 @@ mod tests {
         );
         assert_eq!(st.last_changes.len(), 1);
         assert_eq!(st.last_changes[0].to, Some(Status::CiFailed));
+    }
+
+    /// `to = "auto"` like the bundled auto-rereview, and a hook without it.
+    fn auto_config() -> Config {
+        let mut rereview = hook("rereview");
+        rereview.when = Some(When {
+            status: vec!["auto".into()],
+            ..When::default()
+        });
+        Config {
+            on_new_pr: vec![hook("new")],
+            on_status_change: vec![rereview, hook("notify")],
+            ..Config::default()
+        }
+    }
+
+    fn auto_pr(number: u64, head: &str, reviewed: Option<&str>) -> PullRequest {
+        let mut p = with_status(pr("o/r", number, PrKind::Review), Status::Auto);
+        p.review_requested = false;
+        p.detail.head_sha = head.into();
+        p.verdict = reviewed.map(|sha| crate::verdict::Verdict {
+            state: VerdictState::Done,
+            reviewed_sha: sha.into(),
+            ..Default::default()
+        });
+        p
+    }
+
+    fn commands(plan: &HookPlan) -> Vec<&str> {
+        plan.on_status_change
+            .iter()
+            .map(|r| r.command.as_str())
+            .collect()
+    }
+
+    #[test]
+    fn a_push_while_still_auto_asks_automation_again() {
+        let cfg = auto_config();
+        let mut st = WatchState::new();
+        st.observe(&[auto_pr(1, "a", None)], &cfg);
+        assert!(st.observe(&[auto_pr(1, "a", None)], &cfg).is_empty());
+        // Reviewed "a" and pushed "b" between two polls.
+        let plan = st.observe(&[auto_pr(1, "b", Some("a"))], &cfg);
+        assert_eq!(commands(&plan), vec!["echo rereview {number}"]);
+        assert!(st.last_changes.is_empty(), "no notification either");
+        // Once per head, also while the review runs or after it failed.
+        let plan = st.observe(&[auto_pr(1, "b", Some("a"))], &cfg);
+        assert!(plan.is_empty());
+    }
+
+    #[test]
+    fn a_pr_back_on_the_list_with_new_commits_is_due() {
+        let cfg = auto_config();
+        let other = pr("o/r", 9, PrKind::Review);
+        let mut st = WatchState::new();
+        st.observe(std::slice::from_ref(&other), &cfg);
+        let plan = st.observe(&[other.clone(), auto_pr(1, "b", Some("a"))], &cfg);
+        assert_eq!(commands(&plan), vec!["echo rereview {number}"]);
+        // Requested again: that is on_new_pr's, and it must not run twice.
+        let mut requested = auto_pr(2, "b", Some("a"));
+        requested.review_requested = true;
+        let plan = st.observe(&[other, auto_pr(1, "b", Some("a")), requested], &cfg);
+        assert_eq!(numbers(&plan.on_new_pr), vec![2]);
+        assert!(plan.on_status_change.is_empty());
+    }
+
+    #[test]
+    fn a_restart_picks_up_what_was_left_behind() {
+        let cfg = auto_config();
+        // As loaded from the store: heads and statuses, no verdicts.
+        let restarted = || {
+            let mut st = WatchState::new();
+            st.observe(&[auto_pr(1, "b", None)], &cfg);
+            st.auto_asked.clear();
+            st
+        };
+        let plan = restarted().observe(&[auto_pr(1, "b", Some("a"))], &cfg);
+        assert_eq!(commands(&plan), vec!["echo rereview {number}"]);
+        let plan = restarted().observe(&[auto_pr(1, "c", None)], &cfg);
+        assert_eq!(commands(&plan), vec!["echo rereview {number}"]);
+        // Already reviewed, or never touched by automation: left alone.
+        assert!(restarted()
+            .observe(&[auto_pr(1, "b", Some("b"))], &cfg)
+            .is_empty());
+        assert!(restarted()
+            .observe(&[auto_pr(1, "b", None)], &cfg)
+            .is_empty());
+    }
+
+    #[test]
+    fn a_change_to_auto_runs_the_hook_once() {
+        let cfg = auto_config();
+        let mut st = WatchState::new();
+        let mut before = auto_pr(1, "a", Some("a"));
+        before.status = Some(Status::Approved);
+        st.observe(&[before], &cfg);
+        let plan = st.observe(&[auto_pr(1, "b", Some("a"))], &cfg);
+        assert_eq!(
+            commands(&plan),
+            vec!["echo rereview {number}", "echo notify {number}"]
+        );
     }
 
     #[test]

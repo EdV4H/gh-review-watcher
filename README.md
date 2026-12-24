@@ -86,7 +86,7 @@ command = "printf %s {url} | pbcopy"
 | レビュー | `rereview` | 再レビュー | 自分のレビューの後に再依頼が来たか、push があった |
 | レビュー | `auto` | 自動進行中 | 新着・再レビューのうち、ルールの方針が `ask` 以外のもの |
 | レビュー | `reviewing` | レビュー中 | 新着・再レビューのうち、Claude の判定ファイルが `"state": "reviewing"` |
-| レビュー | `decide` | 要判断 | 新着・再レビューのうち、今の head に対する Claude の判定が届いている |
+| レビュー | `decide` | 要判断 | 新着・再レビューのうち、今の head に対する Claude の判定が届いている。自動の方針でも、判定があるのに送られていなければこれになる |
 | レビュー | `waiting_author` | 作者待ち | 自分の最新レビューがコメント・変更依頼で、その後 push が無い |
 | レビュー | `approved` | Approve 済み | 自分の最新レビューが Approve で、その後 push が無い |
 | レビュー | `skipped` | 見送り | 新着・再レビューのうち、今の head の判定ファイルが `"state": "skipped"`（まとめを見て「見送り」にした）。次の push で元に戻る |
@@ -137,6 +137,7 @@ command = "auto-review '{repo}' '{number}' '{policy}' '{rule}' >> /tmp/gh-review
 
 - Claude には PR の情報と差分のファイルだけを渡し、使えるツールは Read / Grep / Glob に限ります。Bash も GitHub への書き込みも許可しません（`--dangerously-skip-permissions` は使いません）。
 - GitHub へ書くのはスクリプト自身の `gh api` だけで、内容はレビュー 1 件（COMMENT か APPROVE）です。Approve はレビューした commit に固定し、レビュー中に head が動いたら書かずに 1 回だけやり直します。
+- `to = "auto"` のフックは、状態が「自動進行中」のまま新しいコミットが来たときや、daemon の起動時に見ていないコミットが残っていたときも走ります（同じコミットには 1 回だけ）。
 - must があれば COMMENT のレビューになるので、依頼は外れて「作者待ち」になります。作者が push すると「自動進行中」に戻り、`auto-rereview` でもう一度見ます。
 - 判定は判定ファイルに書き、行った操作は `gh-review-watcher record-action` で記録します。記録は「自動で進めたもの」タブに出ます。
 
@@ -159,7 +160,7 @@ gh-review-watcher record-action <owner/repo> <number> <action> [--policy P] [--r
 command = "submit-review '{repo}' '{number}' inline >> /tmp/gh-review-watcher-auto.log 2>&1"
 ```
 
-判定ボタンは `[[actions]]` で、PR ごとに出るかは `when` で決まります（daemon が PR ごとに計算してアプリに渡します）。例では `status = "decide"` にしているので、まとめがその head のものの間だけ出ます。`recommend = ["approve"]` のように書いておくと、判定ファイルの `recommend` がそれに当たるボタンが色付きになります。`report` のときの `recommend` は、must があれば `comment`、指摘があれば `approve_comment`、無ければ `approve` です。
+判定ボタンは `[[actions]]` で、PR ごとに出るかは `when` で決まります（daemon が PR ごとに計算してアプリに渡します）。例では `status = "decide"` にしているので、まとめがその head のものの間だけ出ます。`recommend = ["approve"]` のように書いておくと、判定ファイルの `recommend` がそれに当たるボタンが色付きになります。まとめを作るアクションは `auto-review ... report` を呼ぶものが自動で選ばれます（別のコマンドなら `recommend = ["summary"]` を付けます）。`report` のときの `recommend` は、must があれば `comment`、指摘があれば `approve_comment`、無ければ `approve` です。
 
 ### オートマージ
 
@@ -261,7 +262,7 @@ plist には今の `PATH` を書き込むので、`gh` や `claude` が見える
 - 行のクリック（または Enter）で、その PR のまとめを開きます（まとめがまだ無ければ「まとめを作る」などのボタンが出ます）。アサインされた PR はまとめが無いので、従来どおり `[on_select]` を実行します。`o` で `[on_select]` を実行し（無ければブラウザで PR を開く。TUI の Enter と同じ）、右クリックで「on_select を実行」、「ブラウザで開く」、「まとめを見る」、その PR に出せる `[[actions]]` の実行、ルールの追加（この作者 / このリポジトリ / このラベル → 方針。見直し日は 30 日後）ができます。
 - 「全部 / 24h / 7d」で更新された時間で絞れます（TUI の `Tab`）。「まとめあり」（`s`）で Claude のまとめがある PR だけにできます（TUI も `s`）。メニューバーの件数は絞りません。
 - キー操作はほぼ TUI と同じです: `j` / `k`（↑↓）で移動、`Enter` でまとめ、`o` で on_select、`1`〜`4` でタブ、`Tab` で時間の絞り込み、`r` で取り直し。TUI の `a` と `R` は右クリックのメニューにあります。
-- クリック、`Enter`、`Space`、行の「まとめ」ボタンのどれでも、その PR のまとめ（Claude の要約と指摘）を開きます。下のボタンを押すと Claude のおすすめ（おすすめが無ければ先頭の `[[actions]]`）を実行し、右の「⌄」からほかの操作を選べます。`[submit_review]` があれば、指摘を選んでインラインコメントで送る画面にもここから進めます。`Esc` / `Space` で一覧に戻ります（インラインの画面では文字入力のため `Esc` だけ）。詳しくは上の「PR まとめ → 判定」。
+- クリック、`Enter`、`Space`、行の「まとめ」ボタンのどれでも、その PR のまとめ（Claude の要約と指摘）を開きます。下のボタンを押すと、まとめがまだ無ければ「まとめを作る」、あれば Claude のおすすめを実行し、右の「⌄」からほかの操作を選べます。どちらも無ければ、押すとメニューが開きます。`[submit_review]` があれば、指摘を選んでインラインコメントで送る画面にもここから進めます。`Esc` / `Space` で一覧に戻ります（インラインの画面では文字入力のため `Esc` だけ）。詳しくは上の「PR まとめ → 判定」。
 - メニューバーがいっぱいでアイコンが隠れているとき（ノッチの裏など）は、`⌃⌥P` を押すか、Finder や Spotlight からアプリをもう一度開くと、一覧が独立したウィンドウで出ます。`Esc` で閉じます。
 - どこからでも `⌃⌥P` で一覧を開閉できます（アクセシビリティの許可は要りません）。開いたらそのまま `j`/`k` や `Enter` が効きます。キーは `defaults write io.github.edv4h.gh-review-watcher.bar hotkey "cmd+shift+p"` のように変えられます（`cmd` `ctrl` `opt` `shift` と英字・数字・`space`。修飾キーが 1 つは必要）。変えたらアプリを起動し直してください。ほかのアプリが使っているキーなら、一覧の下にそう出ます。
 - ボタン（`[[actions]]` とインラインの「送る」）を押すと、そのコマンドが終わるまで行とまとめ画面にくるくるが出て、その PR のほかのボタンは押せなくなります。終わると自動で取り直します（daemon が snapshot の `running` で知らせます。同じボタンの二度押しは daemon が断ります）。
