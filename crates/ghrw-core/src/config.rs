@@ -331,6 +331,7 @@ mod tests {
                 "submit-review",
                 "auto-merge",
                 "gh pr",
+                "gh api",
                 "pbcopy",
             ];
             assert!(known.iter().any(|k| a.command.contains(k)), "{}", a.command);

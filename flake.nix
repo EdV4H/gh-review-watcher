@@ -17,7 +17,7 @@
       in {
         packages.default = pkgs.rustPlatform.buildRustPackage {
           pname = "gh-review-watcher";
-          version = "0.1.3";
+          version = "0.1.4";
           src = ./.;
           cargoLock.lockFile = ./Cargo.lock;
           # nix の macOS SDK には libsqlite3 が無いので、 リンク先を明示的に渡す

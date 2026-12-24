@@ -128,6 +128,13 @@ when = { kind = "review", status = "decide" }
 recommend = ["approve"]
 command = "submit-review '{repo}' '{number}' approve >> /tmp/gh-review-watcher-auto.log 2>&1"
 
+# まとめを作らずに Approve する。まとめがあるときは上の Approve を使うので、それ以外の状態で出す。
+# 一覧で見ていた commit に固定して送る
+[[actions]]
+name = "まとめなしで Approve"
+when = { kind = "review", status = ["new", "rereview", "reviewing", "auto", "waiting_author", "skipped"] }
+command = "gh api -X POST 'repos/{repo}/pulls/{number}/reviews' -f event=APPROVE -f commit_id='{head_sha}' --jq .html_url >> /tmp/gh-review-watcher-auto.log 2>&1"
+
 [[actions]]
 name = "まとめを付けて Approve"
 when = { kind = "review", status = "decide" }
