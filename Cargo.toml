@@ -23,6 +23,6 @@ chrono = "0.4"
 regex = "1"
 globset = "0.4"
 zbus = { version = "6", default-features = false, features = ["tokio", "proxy"] }
-iced = { version = "0.14", default-features = false, features = ["tiny-skia", "wayland", "x11", "tokio", "thread-pool", "linux-theme-detection", "selector", "advanced"] }
+iced = { version = "0.14", default-features = false, features = ["tiny-skia", "wayland", "x11", "tokio", "thread-pool", "linux-theme-detection", "selector", "markdown"] }
 ksni = "0.4"
 rusqlite = { version = "0.44", features = ["bundled"] }

@@ -2,6 +2,8 @@
 //! daemon, like the TUI and the macOS menu bar app.
 
 pub mod board;
+pub mod describe;
+pub mod detail;
 pub mod health;
 
 #[cfg(target_os = "linux")]

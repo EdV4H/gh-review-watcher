@@ -5,13 +5,17 @@ use super::link::{self, Target};
 use super::service;
 use super::tray::{self, APP_ID};
 use crate::board::{parse_time, Board, Narrow, Shown, Tab, TimeFilter};
+use crate::describe;
+use crate::detail::RULE_REVIEW_DAYS;
 use crate::health::{Command, Facts, Link, Service, State};
 use chrono::{DateTime, Utc};
 use ghrw_core::platform;
-use ghrw_proto::{ClientMsg, Pr, ServerMsg, PROTOCOL_VERSION};
+use ghrw_core::rules::Policy;
+use ghrw_proto::{ClientMsg, Pr, RuleTarget, ServerMsg, PROTOCOL_VERSION};
 use iced::keyboard::{key::Named, Key, Modifiers};
-use iced::widget::{operation, selector};
-use iced::{window, Size, Subscription, Task};
+use iced::theme::Mode;
+use iced::widget::{markdown, operation, selector};
+use iced::{system, window, Size, Subscription, Task, Theme};
 use std::path::PathBuf;
 use std::time::{Duration, Instant};
 use tokio::sync::mpsc::UnboundedSender;
@@ -36,6 +40,7 @@ pub enum Message {
     /// The panel had its time to show the icon.
     TrayDue,
     Service(Service),
+    Mode(Mode),
     Tick,
 
     WindowOpened(window::Id),
@@ -56,8 +61,19 @@ pub enum Message {
     Repo(Option<String>),
     ClearNarrow,
     Click(usize),
+    /// Right click: the summary of any PR, also of ones that a click only
+    /// opens elsewhere.
+    Details(usize),
+    Back,
+    Files,
+    Run(String),
+    RuleTarget(RuleTarget),
+    RulePolicy(Policy),
+    AddRule,
+    OpenUrl(String),
     /// Where the highlighted row and the list are, to bring it into view.
     Reveal(Option<selector::Target>, Option<selector::Target>),
+    RevealSelected,
     /// Nothing changed but what the widgets keep themselves.
     Draw,
 
@@ -80,6 +96,46 @@ struct Window {
     unfocused_at: Option<Instant>,
 }
 
+/// The PR whose summary is open.
+pub struct Detail {
+    repo: String,
+    number: u64,
+    /// The description `items` was made from.
+    body: String,
+    pub items: Vec<markdown::Item>,
+    pub show_files: bool,
+    pub rule_target: Option<RuleTarget>,
+    pub rule_policy: Option<Policy>,
+}
+
+impl Detail {
+    fn of(pr: &Pr) -> Self {
+        let mut detail = Detail {
+            repo: pr.repo.clone(),
+            number: pr.number,
+            body: String::new(),
+            items: vec![],
+            show_files: false,
+            rule_target: None,
+            rule_policy: None,
+        };
+        detail.read_body(pr);
+        detail
+    }
+
+    fn is_of(&self, pr: &Pr) -> bool {
+        self.number == pr.number && self.repo == pr.repo
+    }
+
+    fn read_body(&mut self, pr: &Pr) {
+        let body = pr.about.as_ref().map_or("", |a| a.body.as_str());
+        if body != self.body {
+            self.body = body.to_string();
+            self.items = markdown::parse(&describe::prepare(body)).collect();
+        }
+    }
+}
+
 pub struct App {
     socket: PathBuf,
     attempt: u64,
@@ -91,10 +147,13 @@ pub struct App {
     tray_status: tray::Status,
     last_tick: DateTime<Utc>,
 
+    mode: Mode,
+
     pub now: DateTime<Utc>,
     pub board: Board,
     pub shown: Shown,
     pub selected: usize,
+    pub detail: Option<Detail>,
     pub facts: Facts,
     /// The daemon's protocol version, when it is another one.
     pub other_version: Option<u32>,
@@ -118,10 +177,12 @@ impl App {
             tray_shown: false,
             tray_status: tray::Status::default(),
             last_tick: Utc::now(),
+            mode: Mode::None,
             now: Utc::now(),
             board: Board::default(),
             shown: Shown::default(),
             selected: 0,
+            detail: None,
             facts: Facts::default(),
             other_version: None,
             poll_error: None,
@@ -137,6 +198,20 @@ impl App {
 
     pub fn rows(&self) -> Vec<&Pr> {
         self.board.rows(&self.shown, self.now)
+    }
+
+    /// The PR whose summary is open, as in the latest snapshot.
+    pub fn detail_pr(&self) -> Option<(&Detail, &Pr)> {
+        let detail = self.detail.as_ref()?;
+        let pr = self.board.prs.iter().find(|pr| detail.is_of(pr))?;
+        Some((detail, pr))
+    }
+
+    pub fn theme(&self) -> Theme {
+        match self.mode {
+            Mode::Dark => Theme::Dark,
+            Mode::Light | Mode::None => Theme::Light,
+        }
     }
 
     fn row_count(&self) -> usize {
@@ -168,6 +243,7 @@ impl App {
                 }
             }
             Message::Service(service) => self.facts.service = service,
+            Message::Mode(mode) => self.mode = mode,
             Message::Tick => {
                 if (self.now - self.last_tick).num_seconds() > 3 * TICK.as_secs() as i64 {
                     self.facts.woke_at = Some(self.now);
@@ -221,7 +297,39 @@ impl App {
                 self.selected = i;
                 return self.activate();
             }
+            Message::Details(i) => {
+                self.selected = i;
+                self.open_detail();
+            }
+            Message::Back => return self.back(),
+            Message::Files => {
+                if let Some(d) = &mut self.detail {
+                    d.show_files = !d.show_files;
+                }
+            }
+            Message::Run(action) => {
+                if let Some(d) = &self.detail {
+                    self.send(ClientMsg::RunAction {
+                        repo: d.repo.clone(),
+                        number: d.number,
+                        action,
+                    });
+                }
+            }
+            Message::RuleTarget(target) => {
+                if let Some(d) = &mut self.detail {
+                    d.rule_target = Some(target);
+                }
+            }
+            Message::RulePolicy(policy) => {
+                if let Some(d) = &mut self.detail {
+                    d.rule_policy = Some(policy);
+                }
+            }
+            Message::AddRule => self.add_rule(),
+            Message::OpenUrl(url) => return open(url),
             Message::Reveal(Some(row), Some(list)) => return scroll_into_view(&row, &list),
+            Message::RevealSelected => return self.reveal(),
             Message::Reveal(..) | Message::Draw => {}
 
             Message::Refresh => {
@@ -324,6 +432,7 @@ impl App {
                 };
                 self.poll_error = None;
                 self.refreshing = false;
+                self.follow_detail();
             }
             ServerMsg::PollError { message } => {
                 self.poll_error = Some(message);
@@ -331,8 +440,11 @@ impl App {
             }
             ServerMsg::Ack { ok, message } => {
                 if ok {
-                    // The spinner and the list tell about a refresh.
-                    self.notice = (message != "refreshing").then_some(message);
+                    // The screen shows what runs; only a new rule answers
+                    // with something else, its id.
+                    let shown = message == "refreshing" || message.starts_with("started ");
+                    self.notice =
+                        (!shown).then(|| format!("ルール {message} を rules.toml に追加しました"));
                 } else {
                     self.notice = Some(format!("失敗: {message}"));
                     self.refreshing = false;
@@ -488,10 +600,24 @@ impl App {
         if modifiers.control() || modifiers.alt() || modifiers.logo() {
             return Task::none();
         }
+        if self.detail.is_some() {
+            return match key.as_ref() {
+                Key::Named(Named::Escape) if self.confirm.is_some() => self.handle(Message::Cancel),
+                Key::Named(Named::Escape | Named::Backspace | Named::Space) => self.back(),
+                Key::Character("o") => self.on_select(),
+                Key::Character("r") => self.handle(Message::Refresh),
+                _ => Task::none(),
+            };
+        }
         match key.as_ref() {
             Key::Character("j") | Key::Named(Named::ArrowDown) => self.move_selection(1),
             Key::Character("k") | Key::Named(Named::ArrowUp) => self.move_selection(-1),
-            Key::Named(Named::Enter) | Key::Character("o") => self.activate(),
+            Key::Named(Named::Enter) => self.activate(),
+            Key::Named(Named::Space) => {
+                self.open_detail();
+                Task::none()
+            }
+            Key::Character("o") => self.on_select(),
             Key::Character("1") => self.handle(Message::Tab(Tab::Today)),
             Key::Character("2") => self.handle(Message::Tab(Tab::Review)),
             Key::Character("3") => self.handle(Message::Tab(Tab::Mine)),
@@ -509,13 +635,18 @@ impl App {
     fn move_selection(&mut self, by: isize) -> Task<Message> {
         let last = self.row_count().saturating_sub(1);
         self.selected = self.selected.saturating_add_signed(by).min(last);
+        self.reveal()
+    }
+
+    /// Scroll to the highlighted row.
+    fn reveal(&self) -> Task<Message> {
         selector::find(selector::id(row_id(self.selected))).then(|row| {
             selector::find(selector::id(LIST)).map(move |list| Message::Reveal(row.clone(), list))
         })
     }
 
-    /// Enter or a click: `[on_select]` when the daemon has one, else open
-    /// the PR in the browser.
+    /// Enter or a click: the PR's summary. Assigned PRs have none, so they
+    /// get `[on_select]` instead.
     fn activate(&mut self) -> Task<Message> {
         if self.shown.tab == Tab::Auto {
             let rows = self.board.auto_rows(&self.shown.narrow);
@@ -524,18 +655,83 @@ impl App {
             };
             return open(format!("https://github.com/{}/pull/{}", a.repo, a.number));
         }
-        let Some((repo, number, url)) = self
-            .rows()
-            .get(self.selected)
-            .map(|pr| (pr.repo.clone(), pr.number, pr.url.clone()))
-        else {
+        if self.selected_pr().is_some_and(|pr| pr.kind == "assigned") {
+            return self.on_select();
+        }
+        self.open_detail();
+        Task::none()
+    }
+
+    /// The highlighted PR; none in the history.
+    fn selected_pr(&self) -> Option<Pr> {
+        self.rows().get(self.selected).map(|pr| (*pr).clone())
+    }
+
+    /// `o`: `[on_select]` when the daemon has one, else open the PR in the
+    /// browser.
+    fn on_select(&mut self) -> Task<Message> {
+        let pr = match self.detail_pr() {
+            Some((_, pr)) => Some(pr.clone()),
+            None => self.selected_pr(),
+        };
+        let Some(pr) = pr else {
             return Task::none();
         };
-        if self.board.has_on_select {
-            self.send(ClientMsg::Select { repo, number });
-            return Task::none();
+        if !self.board.has_on_select {
+            return open(pr.url);
         }
-        open(url)
+        self.send(ClientMsg::Select {
+            repo: pr.repo,
+            number: pr.number,
+        });
+        Task::none()
+    }
+
+    // --- The summary ---
+
+    fn open_detail(&mut self) {
+        self.detail = self.selected_pr().as_ref().map(Detail::of);
+    }
+
+    /// To the list, with the PR that was open in view. It may have moved.
+    fn back(&mut self) -> Task<Message> {
+        let Some(detail) = self.detail.take() else {
+            return Task::none();
+        };
+        if let Some(i) = self.rows().iter().position(|pr| detail.is_of(pr)) {
+            self.selected = i;
+        }
+        // The list is only drawn again after this.
+        Task::done(Message::RevealSelected)
+    }
+
+    /// After a new snapshot: the PR may have a new description, or have left
+    /// the lists (merged, closed).
+    fn follow_detail(&mut self) {
+        let Some(mut detail) = self.detail.take() else {
+            return;
+        };
+        if let Some(pr) = self.board.prs.iter().find(|pr| detail.is_of(pr)) {
+            detail.read_body(pr);
+            self.detail = Some(detail);
+        }
+    }
+
+    fn add_rule(&mut self) {
+        let Some(d) = &mut self.detail else {
+            return;
+        };
+        let (Some(target), Some(policy)) = (d.rule_target.clone(), d.rule_policy) else {
+            return;
+        };
+        (d.rule_target, d.rule_policy) = (None, None);
+        let review_by =
+            chrono::Local::now().date_naive() + chrono::Duration::days(RULE_REVIEW_DAYS);
+        self.send(ClientMsg::AddRule {
+            target,
+            policy: policy.id().to_string(),
+            review_by: Some(review_by.format("%Y-%m-%d").to_string()),
+        });
     }
 }
 
@@ -635,6 +831,7 @@ fn subscription(app: &App) -> Subscription<Message> {
         Subscription::run(control::requests).map(Message::Request),
         iced::time::every(TICK).map(|_| Message::Tick),
         window::close_events().map(Message::WindowClosed),
+        system::theme_changes().map(Message::Mode),
         iced::event::listen_with(on_event),
     ])
 }
@@ -644,13 +841,15 @@ pub fn run(socket: PathBuf, show: bool) -> iced::Result {
     let boot = move || {
         let mut app = App::new(socket.clone());
         let open = if show { app.present() } else { Task::none() };
-        (app, Task::batch([open, ask_service()]))
+        let mode = system::theme().map(Message::Mode);
+        (app, Task::batch([open, mode, ask_service()]))
     };
     iced::daemon(boot, App::update, super::view::view)
         .title(|app: &App, _| match app.board.needs_me() {
             0 => "gh-review-watcher".to_string(),
             n => format!("({n}) gh-review-watcher"),
         })
+        .theme(|app: &App, _| app.theme())
         .subscription(subscription)
         .default_font(iced::Font::with_name("Noto Sans CJK JP"))
         .run()
@@ -724,6 +923,7 @@ mod tests {
             "Enter" => Key::Named(Named::Enter),
             "Escape" => Key::Named(Named::Escape),
             "Tab" => Key::Named(Named::Tab),
+            "Space" => Key::Named(Named::Space),
             c => Key::Character(c.into()),
         };
         let _ = app.update(Message::Key(key, Modifiers::empty()));
@@ -738,7 +938,7 @@ mod tests {
             press(&mut app, "j");
         }
         assert_eq!(app.selected, 2, "stops at the last row");
-        press(&mut app, "Enter");
+        press(&mut app, "o");
         assert_eq!(
             sent.try_recv().unwrap(),
             ClientMsg::Select {
@@ -753,6 +953,103 @@ mod tests {
         press(&mut app, "r");
         assert_eq!(sent.try_recv().unwrap(), ClientMsg::Refresh);
         assert!(app.refreshing);
+    }
+
+    #[test]
+    fn the_summary_opens_acts_and_closes() {
+        let (mut app, mut sent) = connected();
+        press(&mut app, "j");
+        press(&mut app, "Enter");
+        assert_eq!(app.detail_pr().unwrap().1.number, 2);
+        // List keys do nothing here.
+        press(&mut app, "j");
+        press(&mut app, "3");
+        assert_eq!((app.shown.tab, app.selected), (Tab::Today, 1));
+        let _ = app.update(Message::Run("Approve".into()));
+        assert_eq!(
+            sent.try_recv().unwrap(),
+            ClientMsg::RunAction {
+                repo: "acme/web".into(),
+                number: 2,
+                action: "Approve".into()
+            }
+        );
+        press(&mut app, "o");
+        assert!(matches!(
+            sent.try_recv().unwrap(),
+            ClientMsg::Select { number: 2, .. }
+        ));
+        press(&mut app, "Escape");
+        assert!(app.detail.is_none());
+        press(&mut app, "Space");
+        assert!(app.detail.is_some());
+        press(&mut app, "Space");
+        assert!(app.detail.is_none());
+    }
+
+    #[test]
+    fn the_summary_follows_its_pr() {
+        let (mut app, _sent) = connected();
+        press(&mut app, "Enter");
+        let mut moved = pr(1, "review");
+        moved.needs_me = false;
+        moved.about = Some(ghrw_proto::About {
+            body: "## 背景\n\n本文".into(),
+            ..Default::default()
+        });
+        receive(&mut app, snapshot(vec![pr(2, "review"), moved], true));
+        let (detail, shown) = app.detail_pr().unwrap();
+        assert_eq!((shown.number, detail.items.len()), (1, 2));
+        // It left this tab, so the selection only stays in range.
+        press(&mut app, "Escape");
+        assert_eq!(app.selected, 0);
+
+        press(&mut app, "Enter");
+        receive(&mut app, snapshot(vec![pr(1, "review")], true));
+        assert!(app.detail.is_none(), "PR 2 was merged");
+    }
+
+    #[test]
+    fn assigned_prs_go_to_on_select() {
+        let (mut app, mut sent) = connected();
+        receive(&mut app, snapshot(vec![pr(9, "assigned")], true));
+        press(&mut app, "2");
+        press(&mut app, "Enter");
+        assert!(app.detail.is_none());
+        assert!(matches!(
+            sent.try_recv().unwrap(),
+            ClientMsg::Select { number: 9, .. }
+        ));
+        let _ = app.update(Message::Details(0));
+        assert!(app.detail.is_some());
+    }
+
+    #[test]
+    fn a_rule_needs_a_target_and_a_policy() {
+        let (mut app, mut sent) = connected();
+        press(&mut app, "Enter");
+        let _ = app.update(Message::RuleTarget(RuleTarget::Author("bob".into())));
+        let _ = app.update(Message::AddRule);
+        assert!(sent.try_recv().is_err());
+        let _ = app.update(Message::RuleTarget(RuleTarget::Author("bob".into())));
+        let _ = app.update(Message::RulePolicy(Policy::CommentOnly));
+        let _ = app.update(Message::AddRule);
+        let ClientMsg::AddRule {
+            policy, review_by, ..
+        } = sent.try_recv().unwrap()
+        else {
+            panic!("no rule")
+        };
+        assert_eq!(policy, "comment_only");
+        assert_eq!(review_by.unwrap().len(), 10);
+        let answer = |message: &str| ServerMsg::Ack {
+            ok: true,
+            message: message.into(),
+        };
+        receive(&mut app, answer("author-bob"));
+        assert!(app.notice.as_ref().unwrap().contains("author-bob"));
+        receive(&mut app, answer("started 'x' on o/r#1"));
+        assert_eq!(app.notice, None);
     }
 
     #[test]

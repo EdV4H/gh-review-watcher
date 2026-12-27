@@ -15,6 +15,7 @@ path = "src/main.rs"
 ghrw-core.workspace = true
 ghrw-proto.workspace = true
 chrono.workspace = true
+regex.workspace = true
 
 [target.'cfg(target_os = "linux")'.dependencies]
 ghrw-daemon.workspace = true

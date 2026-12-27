@@ -4,6 +4,7 @@ mod app;
 mod control;
 mod link;
 mod service;
+mod summary;
 mod tray;
 mod view;
 
