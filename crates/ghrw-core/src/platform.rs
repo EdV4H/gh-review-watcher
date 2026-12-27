@@ -2,8 +2,10 @@
 //! to install a missing tool. `gh-review-watcher open` / `copy` expose the
 //! first two, so one config.toml works on both.
 
+use crate::process::output_within;
 use std::io::Write;
 use std::process::{Command, Stdio};
+use std::time::Duration;
 
 /// What the session offers, read from the environment.
 #[derive(Debug, Clone, Copy, Default)]
@@ -158,6 +160,59 @@ pub fn copy_text(text: &str) -> Result<(), String> {
         .map_err(|e| format!("コピーできませんでした（{e}）"))
 }
 
+/// What a program needs to reach the desktop and to know which one it is.
+const SESSION_VARS: [&str; 8] = [
+    "DISPLAY",
+    "WAYLAND_DISPLAY",
+    "XAUTHORITY",
+    "XDG_CURRENT_DESKTOP",
+    "XDG_SESSION_TYPE",
+    "DESKTOP_SESSION",
+    "KDE_FULL_SESSION",
+    "KDE_SESSION_VERSION",
+];
+
+/// [`SESSION_VARS`] in the output of `systemctl --user show-environment`;
+/// `None` for the ones it lacks.
+fn parse_session_env(output: &str) -> Vec<(&'static str, Option<String>)> {
+    SESSION_VARS
+        .iter()
+        .map(|name| {
+            let value = output
+                .lines()
+                .find_map(|l| l.strip_prefix(name)?.strip_prefix('='))
+                // `$'...'` quotes odd characters; none of these has any.
+                .filter(|v| !v.is_empty() && !v.starts_with("$'"));
+            (*name, value.map(str::to_string))
+        })
+        .collect()
+}
+
+/// Give `cmd` the display of the desktop that runs now. The systemd service
+/// starts at login, maybe before the desktop, and outlives switching to
+/// another one (SteamOS: Desktop and Game Mode), so its own environment does
+/// not tell. The service sets `GHRW_SESSION_ENV=1`; without it, or if systemd
+/// does not answer, `cmd` just inherits.
+pub fn use_session_env(cmd: &mut Command) {
+    if std::env::var("GHRW_SESSION_ENV").as_deref() != Ok("1") {
+        return;
+    }
+    let out = output_within(
+        Command::new("systemctl").args(["--user", "show-environment"]),
+        Duration::from_secs(2),
+    );
+    let Ok(out) = out else { return };
+    if !out.status.success() {
+        return;
+    }
+    for (name, value) in parse_session_env(&String::from_utf8_lossy(&out.stdout)) {
+        match value {
+            Some(v) => cmd.env(name, v),
+            None => cmd.env_remove(name),
+        };
+    }
+}
+
 /// How to install `tool` (`gh` or `jq`) here.
 pub fn install_hint(tool: &str) -> String {
     install_hint_for(cfg!(target_os = "macos"), tool)
@@ -247,6 +302,21 @@ mod tests {
         let fails = attempt(&["sh", "-c", "exit 3"], false);
         let e = first_working(&[missing, fails], "").unwrap_err();
         assert!(e.contains("ghrw-no-such-command") && e.contains('3'), "{e}");
+    }
+
+    #[test]
+    fn reads_the_desktops_display_from_systemd() {
+        let env = parse_session_env(
+            "HOME=/home/deck\nDISPLAY=:0\nWAYLAND_DISPLAY=wayland-0\nMY_DISPLAY=:9\n\
+             XAUTHORITY=\nXDG_CURRENT_DESKTOP=KDE\nDESKTOP_SESSION=$'a\\nb'\n",
+        );
+        let get = |n: &str| env.iter().find(|(k, _)| *k == n).unwrap().1.as_deref();
+        assert_eq!(get("DISPLAY"), Some(":0"));
+        assert_eq!(get("WAYLAND_DISPLAY"), Some("wayland-0"));
+        assert_eq!(get("XDG_CURRENT_DESKTOP"), Some("KDE"));
+        assert_eq!(get("XAUTHORITY"), None);
+        assert_eq!(get("DESKTOP_SESSION"), None);
+        assert_eq!(get("KDE_FULL_SESSION"), None);
     }
 
     #[test]
