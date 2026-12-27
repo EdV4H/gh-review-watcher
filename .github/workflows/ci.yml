@@ -56,6 +56,24 @@ jobs:
           systemd-analyze --user verify "$RUNNER_TEMP/gh-review-watcher.service"
           .github/scripts/linux-service-test.sh target/debug/gh-review-watcher
 
+  linux-package:
+    name: Linux package on Arch
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v6
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: x86_64-unknown-linux-musl
+      - uses: Swatinem/rust-cache@v2
+      - name: Build the package
+        run: |
+          sudo apt-get update && sudo apt-get install -y musl-tools
+          .github/scripts/package-linux.sh 0.0.0
+      - name: Install it in an Arch container
+        run: |
+          docker run --rm -v "$PWD:/src:ro" archlinux:latest \
+            /src/.github/scripts/arch-install-test.sh /src/dist/gh-review-watcher-0.0.0-linux-x86_64.tar.gz
+
   fmt:
     name: Rustfmt
     runs-on: ubuntu-latest
@@ -78,7 +96,11 @@ jobs:
       - uses: actions/checkout@v6
       - uses: cachix/install-nix-action@v31
       - name: nix build
-        run: nix build -L --no-link
+        run: |
+          nix build -L
+          test -x result/share/gh-review-watcher/scripts/auto-review
+          result/share/gh-review-watcher/bin/gh --version
+          result/share/gh-review-watcher/bin/jq --version
       - name: nix flake check
         run: nix flake check -L
 
@@ -102,7 +124,7 @@ jobs:
     steps:
       - uses: actions/checkout@v6
       - name: shellcheck
-        run: shellcheck -S warning .github/scripts/*.sh examples/scripts/*.sh gui/macos/scripts/*.sh
+        run: shellcheck -S warning install.sh .github/scripts/*.sh examples/scripts/*.sh gui/macos/scripts/*.sh
 
   macos-gui:
     name: macOS menu bar app (Swift)

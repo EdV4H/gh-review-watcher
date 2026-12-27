@@ -8,7 +8,9 @@
 //! `Contents/Resources/scripts` (`auto-review`, `submit-review`, ...) go in
 //! front, so the example config works without linking scripts by hand.
 //! A binary in `<prefix>/bin` gets the same from
-//! `<prefix>/share/gh-review-watcher/scripts` when that exists.
+//! `<prefix>/share/gh-review-watcher/scripts` when that exists, and
+//! `<prefix>/share/gh-review-watcher/bin` (tools a package brings along) at the
+//! end.
 
 use ghrw_core::config::{self, Config};
 use ghrw_core::log::log;
@@ -36,8 +38,8 @@ pub fn bundle_dirs(exe: &Path) -> Option<Vec<PathBuf>> {
     })
 }
 
-/// `<prefix>/share/gh-review-watcher/scripts` for `exe` in `<prefix>/bin`.
-fn installed_scripts(exe: &Path) -> Option<PathBuf> {
+/// `<prefix>/share/gh-review-watcher/<name>` for `exe` in `<prefix>/bin`.
+fn installed_dir(exe: &Path, name: &str) -> Option<PathBuf> {
     let bin = exe.parent()?;
     if bin.file_name()? != "bin" {
         return None;
@@ -46,7 +48,7 @@ fn installed_scripts(exe: &Path) -> Option<PathBuf> {
         .parent()?
         .join("share")
         .join("gh-review-watcher")
-        .join("scripts");
+        .join(name);
     dir.is_dir().then_some(dir)
 }
 
@@ -56,7 +58,7 @@ fn own_front_dirs() -> Vec<PathBuf> {
         return Vec::new();
     };
     bundle_dirs(&exe)
-        .or_else(|| installed_scripts(&exe).map(|d| vec![d]))
+        .or_else(|| installed_dir(&exe, "scripts").map(|d| vec![d]))
         .unwrap_or_default()
 }
 
@@ -161,8 +163,9 @@ fn with_last(path: &str, dir: &Path) -> String {
 
 /// `path` with the scripts that come with this binary in front, and at the
 /// end the places `PATH` may lack: this binary's own directory (commands call
-/// `gh-review-watcher open`, `copy`, `record-action`) and, on Linux,
-/// `~/.local/bin`, where tools go when the system is read-only.
+/// `gh-review-watcher open`, `copy`, `record-action`), on Linux
+/// `~/.local/bin`, where tools go when the system is read-only, and the tools
+/// that came with a package.
 fn with_own_dirs(path: &str) -> String {
     let mut path = join_path(&own_front_dirs(), path);
     if let Some(dir) = own_dir() {
@@ -172,6 +175,10 @@ fn with_own_dirs(path: &str) -> String {
         if let Some(home) = std::env::var_os("HOME") {
             path = with_last(&path, &Path::new(&home).join(".local").join("bin"));
         }
+    }
+    let exe = std::env::current_exe().ok();
+    if let Some(tools) = exe.and_then(|e| installed_dir(&e, "bin")) {
+        path = with_last(&path, &tools);
     }
     path
 }
@@ -227,11 +234,15 @@ mod tests {
     fn finds_scripts_installed_next_to_bin() {
         let prefix = std::env::temp_dir().join(format!("ghrw-prefix-{}", std::process::id()));
         let exe = prefix.join("bin").join("gh-review-watcher");
-        assert_eq!(installed_scripts(&exe), None);
+        assert_eq!(installed_dir(&exe, "scripts"), None);
         let scripts = prefix.join("share/gh-review-watcher/scripts");
         std::fs::create_dir_all(&scripts).unwrap();
-        assert_eq!(installed_scripts(&exe), Some(scripts));
-        assert_eq!(installed_scripts(&prefix.join("gh-review-watcher")), None);
+        assert_eq!(installed_dir(&exe, "scripts"), Some(scripts));
+        assert_eq!(installed_dir(&exe, "bin"), None);
+        assert_eq!(
+            installed_dir(&prefix.join("gh-review-watcher"), "scripts"),
+            None
+        );
         std::fs::remove_dir_all(&prefix).unwrap();
     }
 

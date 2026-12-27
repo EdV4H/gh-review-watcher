@@ -4,7 +4,7 @@ name: Release
 # publish a GitHub Release with:
 #   GhReviewWatcherBar-<version>.zip                    menu bar app (daemon + scripts inside), Apple Silicon + Intel
 #   gh-review-watcher-<version>-macos-universal.tar.gz  CLI / TUI / daemon
-#   gh-review-watcher-<version>-linux-x86_64.tar.gz     CLI / TUI / daemon
+#   gh-review-watcher-<version>-linux-x86_64.tar.gz     CLI / TUI / daemon (static), scripts, install.sh
 #
 # Signing is optional. Without the secrets below the app is ad-hoc signed
 # (macOS asks the user to allow it on first launch). With them it is signed
@@ -17,7 +17,8 @@ name: Release
 #   APPLE_API_ISSUER        its issuer id
 #
 # Pull requests that touch this file or the bundle script run the same build
-# without publishing.
+# without publishing. So does running it by hand; the files are then the run's
+# artifacts, to try on a real machine before a release.
 
 on:
   push:
@@ -26,6 +27,8 @@ on:
     paths:
       - .github/workflows/release.yml
       - gui/macos/scripts/**
+      - .github/scripts/**
+      - install.sh
   workflow_dispatch:
 
 permissions:
@@ -172,17 +175,12 @@ jobs:
     steps:
       - uses: actions/checkout@v6
       - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: x86_64-unknown-linux-musl
       - name: Build and package
         run: |
-          cargo build --release --locked --bin gh-review-watcher
-          cli="gh-review-watcher-$VERSION-linux-x86_64"
-          mkdir -p "dist/$cli"
-          cp target/release/gh-review-watcher README.md "dist/$cli/"
-          cp -R examples "dist/$cli/"
-          # LICENSE, or LICENSE-MIT and LICENSE-APACHE.
-          find . -maxdepth 1 -name 'LICENSE*' -exec cp {} "dist/$cli/" \;
-          tar -C dist -czf "dist/$cli.tar.gz" "$cli"
-          (cd dist && sha256sum *.tar.gz > SHA256SUMS-linux.txt)
+          sudo apt-get update && sudo apt-get install -y musl-tools
+          .github/scripts/package-linux.sh "$VERSION"
       - name: Check the package
         run: |
           (cd dist && sha256sum -c SHA256SUMS-linux.txt)
@@ -192,6 +190,8 @@ jobs:
           "$RUNNER_TEMP/check/$cli/gh-review-watcher" --help > /dev/null
           test -s "$RUNNER_TEMP/check/$cli/LICENSE"
           test -s "$RUNNER_TEMP/check/$cli/examples/config.toml"
+          docker run --rm -v "$PWD:/src:ro" archlinux:latest \
+            /src/.github/scripts/arch-install-test.sh "/src/dist/$cli.tar.gz"
       - uses: actions/upload-artifact@v4
         with:
           name: linux
