@@ -6,8 +6,13 @@
 set -euo pipefail
 
 TAR="$(readlink -f "$1")"
+here="$(cd "$(dirname "$0")" && pwd)"
+# For the window: a screen to open it on, and what X11 programs load. SteamOS's
+# desktop has the libraries.
+pacman -Syu --noconfirm --needed xorg-server-xvfb xdotool libxkbcommon-x11 libxcursor libxi \
+  ttf-dejavu desktop-file-utils >/dev/null
 useradd -m deck
-su - deck -s /bin/bash -c "TAR='$TAR' bash -euo pipefail -s" <<'SH'
+su - deck -s /bin/bash -c "TAR='$TAR' HERE='$here' bash -euo pipefail -s" <<'SH'
 fail() { echo "FAILED: $*" >&2; exit 1; }
 mkdir unpacked
 tar -C unpacked -xzf "$TAR"
@@ -20,6 +25,15 @@ bin="$HOME/.local/bin"
 "$bin/gh" --version
 "$bin/jq" --version
 [ -x "$HOME/.local/share/gh-review-watcher/scripts/auto-review" ] || fail "no scripts"
+
+echo "== the window opens, and is in the desktop's menu"
+app=io.github.edv4h.gh-review-watcher
+entry="$HOME/.local/share/applications/$app.desktop"
+cat "$entry"
+desktop-file-validate "$entry"
+grep -qx "Exec=\"$bin/gh-review-watcher-gui\" --toggle" "$entry" || fail "the entry's command"
+[ -s "$HOME/.local/share/icons/hicolor/scalable/apps/$app.svg" ] || fail "no icon"
+"$HERE/linux-gui-test.sh" "$bin/gh-review-watcher-gui"
 
 echo "== the daemon runs, finds its tools and has the starter buttons"
 "$bin/gh-review-watcher" daemon &
@@ -34,6 +48,7 @@ grep -q 'gh がログインしていません' "$log" || fail "gh was not found 
 echo "== installing again replaces, uninstall removes"
 unpacked/*/install.sh --no-service >/dev/null
 unpacked/*/install.sh --uninstall
+[ ! -e "$bin/gh-review-watcher-gui" ] && [ ! -e "$entry" ] || fail "the window is left"
 [ ! -e "$bin/gh-review-watcher" ] && [ ! -e "$HOME/.local/share/gh-review-watcher" ] || fail "files left"
 [ -e "$log" ] || fail "the records are gone"
 echo OK

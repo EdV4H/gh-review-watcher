@@ -1,0 +1,18 @@
+[Desktop Entry]
+Type=Application
+Name=gh-review-watcher
+GenericName=GitHub Pull Requests
+Comment=Pull requests that wait for you, with Claude's summaries
+Comment[ja]=自分の対応を待っている PR と、Claude のまとめを見る
+Exec=gh-review-watcher-gui
+Icon=io.github.edv4h.gh-review-watcher
+Terminal=false
+Categories=Development;
+Keywords=GitHub;PR;review;レビュー;
+StartupWMClass=io.github.edv4h.gh-review-watcher
+Actions=toggle;
+
+[Desktop Action toggle]
+Name=Show or close the list
+Name[ja]=一覧を開く／閉じる
+Exec=gh-review-watcher-gui --toggle

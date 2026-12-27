@@ -20,6 +20,13 @@ PREFIX="${PREFIX:-$HOME/.local}"
 BIN="$PREFIX/bin"
 SHARE="$PREFIX/share/gh-review-watcher"
 
+# The window, and its entry in the desktop's menu.
+GUI="$BIN/gh-review-watcher-gui"
+APP=io.github.edv4h.gh-review-watcher
+ENTRY="$PREFIX/share/applications/$APP.desktop"
+ICON="$PREFIX/share/icons/hicolor/scalable/apps/$APP.svg"
+AUTOSTART="${XDG_CONFIG_HOME:-$HOME/.config}/autostart/$APP.desktop"
+
 WITH_TOOLS=0
 SERVICE=1
 UNINSTALL=0
@@ -84,7 +91,24 @@ install_jq() {
   say "$tag を入れました"
 }
 
+install_gui() { # install_gui <unpacked release>
+  local updated=0
+  [ ! -e "$GUI" ] || updated=1
+  put 755 "$1/gh-review-watcher-gui" "$GUI"
+  mkdir -p "$(dirname "$ENTRY")" "$(dirname "$ICON")"
+  put 644 "$1/desktop/$APP.svg" "$ICON"
+  # The full path: ~/.local/bin is not on every desktop session's PATH.
+  awk -v gui="$GUI" '/^Exec=/ { sub(/gh-review-watcher-gui/, "\"" gui "\"") } { print }' \
+    "$1/desktop/$APP.desktop" >"$TMP/entry"
+  put 644 "$TMP/entry" "$ENTRY"
+  say "$GUI を入れました（アプリのメニューの「gh-review-watcher」）"
+  if [ "$updated" = 1 ]; then
+    say "画面アプリを開いている場合は、終了して開き直すと新しい版になります"
+  fi
+}
+
 uninstall() {
+  rm -f "$GUI" "$ENTRY" "$ICON" "$AUTOSTART"
   if [ -x "$BIN/gh-review-watcher" ]; then
     if command -v systemctl >/dev/null 2>&1; then
       "$BIN/gh-review-watcher" service uninstall
@@ -150,6 +174,9 @@ main() {
   mv "$SHARE/scripts.new" "$SHARE/scripts"
   say "$BIN/gh-review-watcher を入れました"
 
+  # Releases before the window have none.
+  [ ! -f "$from/gh-review-watcher-gui" ] || install_gui "$from"
+
   if [ "$WITH_TOOLS" = 1 ]; then
     has gh || install_gh
     has jq || install_jq
@@ -174,7 +201,7 @@ main() {
   *":$BIN:"*) ;;
   *) say "- $BIN が PATH にありません。~/.bashrc に次の行を足してください: export PATH=\"$BIN:\$PATH\"" ;;
   esac
-  say "端末で gh-review-watcher を実行すると、一覧が開きます"
+  say "アプリのメニューの「gh-review-watcher」か、端末の gh-review-watcher で一覧が開きます"
 }
 
 # Called last, so a download that breaks off runs nothing.

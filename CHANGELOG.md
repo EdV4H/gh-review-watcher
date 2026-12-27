@@ -13,7 +13,7 @@
 - Linux では、新しいレビュー依頼、自分の番になった状態変化、自動で進めたものを daemon がデスクトップの通知で知らせる。クリックで PR を開く。`[notify] desktop = false` で止められる
 - Linux 用の `install.sh`。`~/.local` に入れて daemon の常駐まで済ませる。管理者権限は要らず、SteamOS でも使える。`--with-tools` で `gh` と `jq` も入れる
 - Nix の package に、まとめや判定のスクリプトと、`gh`、`jq` を含めた。`config.toml` が無ければ starter の設定で動く
-- Linux 用の画面アプリ `gh-review-watcher-gui`。4 つのタブ、検索と絞り込み、キー操作、トレイの件数、daemon の状態と起動・停止、まとめと指摘、PR の説明、`[[actions]]` のボタン、ルールの追加がある（配布ファイルにはまだ入っていない）
+- Linux 用の画面アプリ `gh-review-watcher-gui`。4 つのタブ、検索と絞り込み、キー操作、トレイの件数、daemon の状態と起動・停止、まとめと指摘、PR の説明、`[[actions]]` のボタン、ルールの追加、指摘を選んで送るインラインコメントがある。`install.sh` と Nix で入り、アプリのメニューに出る。トレイのメニューからログイン時の起動も選べる
 
 ### 変更
 
