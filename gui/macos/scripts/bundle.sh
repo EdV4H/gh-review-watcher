@@ -58,12 +58,7 @@ find "$root" -maxdepth 1 -name 'LICENSE*' -exec cp {} "$app/Contents/Resources/"
 if [ -n "$daemon_bin" ]; then
   cp "$daemon_bin" "$app/Contents/MacOS/gh-review-watcher"
 
-  scripts="$app/Contents/Resources/scripts"
-  mkdir -p "$scripts"
-  for f in "$root"/examples/scripts/*.sh; do
-    cp "$f" "$scripts/$(basename "$f" .sh)"
-  done
-  cp "$root"/examples/scripts/*.jq "$root"/examples/scripts/auto-review-prompt.md "$scripts/"
+  "$root/.github/scripts/copy-scripts.sh" "$app/Contents/Resources/scripts"
 
   mkdir -p "$app/Contents/Library/LaunchAgents"
   cat > "$app/Contents/Library/LaunchAgents/${agent_label}.plist" <<PLIST

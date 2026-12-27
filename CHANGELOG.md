@@ -12,8 +12,12 @@
 - `gh-review-watcher service install`（Linux）。daemon を systemd のユーザーサービスとして登録し、ログイン時に自動で起動する。`uninstall`、`start`、`stop`、`restart`、`status` もある
 - Linux では、新しいレビュー依頼、自分の番になった状態変化、自動で進めたものを daemon がデスクトップの通知で知らせる。クリックで PR を開く。`[notify] desktop = false` で止められる
 
+- Linux 用の `install.sh`。`~/.local` に入れて daemon の常駐まで済ませる。管理者権限は要らず、SteamOS でも使える。`--with-tools` で `gh` と `jq` も入れる
+- Nix の package に、まとめや判定のスクリプトと、`gh`、`jq` を含めた。`config.toml` が無ければ starter の設定で動く
+
 ### 変更
 
+- Linux の配布ファイルを静的リンクにし、ディストリビューションの glibc の版によらず動くようにした
 - Linux では、動作のログを `/tmp` ではなく `~/.local/state/gh-review-watcher/gh-review-watcher.log` に書く
 - 足りない道具（`gh`、`jq`）の案内を OS に合わせる
 

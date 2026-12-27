@@ -369,9 +369,31 @@ xattr -dr com.apple.quarantine /Applications/GhReviewWatcherBar.app
 
 新しい版に上げるときは、アプリを終了してから .app を入れ替えて `xattr` をもう一度実行し、開いたら一覧の左下の状態から「再起動」してください（それまでは前の版の daemon が動き続けます。v0.1.0 から上げるときも同じです）。
 
+### Linux（SteamOS を含む）
+
+v0.2.0 以降の x86_64 版を `~/.local` に入れ、daemon の常駐まで済ませます。管理者権限は要りません。
+
+```bash
+curl -fsSL https://raw.githubusercontent.com/EdV4H/gh-review-watcher/master/install.sh | bash -s -- --with-tools
+gh auth login            # まだなら
+gh-review-watcher        # 一覧を開く
+```
+
+- `--with-tools` は、`gh` と `jq` が無いときに公式の配布ファイルを `~/.local/bin` に入れます。まとめを作るには [Claude Code](https://code.claude.com/docs/en/setup) も入れてください。
+- `config.toml` が無ければ、[examples/config.starter.toml](examples/config.starter.toml) の内容で動きます。
+- 新しい版に上げるときは、同じコマンドをもう一度実行します。
+- 消すときは `bash -s -- --uninstall` を付けます（設定と記録は残ります）。
+- ほかに `--version X.Y.Z` と `--no-service` があります。
+
+#### SteamOS
+
+デスクトップモードの Konsole で上のコマンドを実行します。全部ホームディレクトリに入るので、`steamos-readonly disable` や `pacman` は使いません。
+
+ゲームモードにしているときに `gh がログインしていません` となって取得できない場合は、OS の鍵束が開いていないことが原因かもしれません。`gh auth login --insecure-storage` でログインし直すと、トークンを `~/.config/gh/hosts.yml` に平文で保存し、鍵束なしで読めます。
+
 ### GitHub Releases（CLI / TUI / daemon だけ）
 
-`gh-review-watcher-<版>-macos-universal.tar.gz` か `-linux-x86_64.tar.gz` を展開して、`gh-review-watcher` を PATH の通った場所に置きます。macOS では上と同じく `xattr -d com.apple.quarantine gh-review-watcher` が要ります。
+macOS では `gh-review-watcher-<版>-macos-universal.tar.gz` を展開して、`gh-review-watcher` を PATH の通った場所に置きます。上と同じく `xattr -d com.apple.quarantine gh-review-watcher` が要ります。Linux の `-linux-x86_64.tar.gz` は、展開した中の `install.sh` でも入れられます。
 
 ### Nix Flake
 
@@ -382,6 +404,8 @@ gh-review-watcher = {
   inputs.nixpkgs.follows = "nixpkgs";
 };
 ```
+
+まとめや判定のスクリプトと、`gh`、`jq` も入っています。Linux では、入れたあとに `gh-review-watcher service install` を実行すると常駐します。
 
 ### Cargo
 
