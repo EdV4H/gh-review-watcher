@@ -10,3 +10,9 @@ ghrw-core.workspace = true
 ghrw-proto.workspace = true
 tokio.workspace = true
 chrono.workspace = true
+
+[target.'cfg(target_os = "linux")'.dependencies]
+zbus.workspace = true
+
+[target.'cfg(target_os = "linux")'.dev-dependencies]
+zbus = { workspace = true, features = ["service"] }

@@ -38,6 +38,10 @@ pub struct Config {
     #[serde(default)]
     pub submit_review: Option<SelectCommand>,
 
+    /// Notifications that the daemon shows itself.
+    #[serde(default)]
+    pub notify: NotifyConfig,
+
     /// Manual actions the user can pick from a popup menu (key `a`) and run
     /// against the selected PR. Each has a display `name` and a `command`
     /// (same `{repo}/{number}/{title}/{author}/{url}/{labels}` templating).
@@ -170,6 +174,24 @@ impl When {
 }
 
 #[derive(Debug, Deserialize, Clone)]
+#[serde(deny_unknown_fields)]
+pub struct NotifyConfig {
+    /// Linux only: on macOS the menu bar app shows them.
+    #[serde(default = "yes")]
+    pub desktop: bool,
+}
+
+impl Default for NotifyConfig {
+    fn default() -> Self {
+        Self { desktop: true }
+    }
+}
+
+fn yes() -> bool {
+    true
+}
+
+#[derive(Debug, Deserialize, Clone)]
 pub struct SelectCommand {
     pub command: String,
 }
@@ -188,6 +210,7 @@ impl Default for Config {
             on_status_change: Vec::new(),
             on_select: None,
             submit_review: None,
+            notify: NotifyConfig::default(),
             actions: Vec::new(),
         }
     }
@@ -346,6 +369,9 @@ mod tests {
         let cfg: Config = toml::from_str("").unwrap();
         assert_eq!(cfg.interval, 120);
         assert!(cfg.on_new_pr.is_empty() && cfg.actions.is_empty() && cfg.on_select.is_none());
+        assert!(cfg.notify.desktop);
+        let off: Config = toml::from_str("[notify]\ndesktop = false").unwrap();
+        assert!(!off.notify.desktop);
     }
 
     #[test]

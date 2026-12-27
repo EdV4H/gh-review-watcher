@@ -5,6 +5,8 @@
 //! socket at [`socket_path`]. See `launchd_plist` (macOS) and [`service`]
 //! (Linux) for running it at login.
 
+#[cfg(target_os = "linux")]
+mod desktop;
 pub mod env;
 #[cfg(unix)]
 pub mod service;
@@ -14,6 +16,7 @@ use ghrw_core::action;
 use ghrw_core::config::{ActionCommand, Config};
 use ghrw_core::github::PullRequest;
 use ghrw_core::log::log;
+use ghrw_core::notice::{notice, Notice};
 use ghrw_core::rules::{self, Policy};
 use ghrw_core::store;
 use ghrw_core::verdict::VerdictState;
@@ -63,8 +66,26 @@ pub async fn run(config: Config) -> Result<(), String> {
 
     let (tx, rx) = mpsc::unbounded_channel();
     let refresh = watcher::spawn_watcher(config.clone(), tx);
-    serve(listener, rx, refresh, config).await;
+    let notices = spawn_notifier(&config);
+    serve(listener, rx, refresh, config, notices).await;
     Ok(())
+}
+
+/// Where to send what the user should see, if this daemon shows it.
+#[cfg(target_os = "linux")]
+fn spawn_notifier(config: &Config) -> Option<mpsc::UnboundedSender<Notice>> {
+    if !config.notify.desktop {
+        return None;
+    }
+    let (tx, rx) = mpsc::unbounded_channel();
+    tokio::spawn(desktop::run(rx));
+    Some(tx)
+}
+
+/// The menu bar app shows them on macOS.
+#[cfg(not(target_os = "linux"))]
+fn spawn_notifier(_config: &Config) -> Option<mpsc::UnboundedSender<Notice>> {
+    None
 }
 
 #[cfg(unix)]
@@ -150,6 +171,7 @@ pub async fn serve(
     mut events: mpsc::UnboundedReceiver<WatcherEvent>,
     refresh: mpsc::UnboundedSender<()>,
     config: Config,
+    notices: Option<mpsc::UnboundedSender<Notice>>,
 ) {
     let shared = Arc::new(Mutex::new(Shared::default()));
     let (bcast, _) = broadcast::channel::<String>(256);
@@ -173,7 +195,7 @@ pub async fn serve(
             },
             ev = events.recv() => {
                 let Some(ev) = ev else { break };
-                for line in on_watcher_event(ev, &shared, &config, &mut seen_actions) {
+                for line in on_watcher_event(ev, &shared, &config, &mut seen_actions, notices.as_ref()) {
                     // No receivers is fine: nobody is connected.
                     let _ = bcast.send(line);
                 }
@@ -188,12 +210,16 @@ fn on_watcher_event(
     shared: &Mutex<Shared>,
     config: &Config,
     seen_actions: &mut Option<HashSet<(String, String, u64, String)>>,
+    notices: Option<&mpsc::UnboundedSender<Notice>>,
 ) -> Vec<String> {
     match ev {
         WatcherEvent::Error(message) => vec![proto::encode(&ServerMsg::PollError { message })],
         WatcherEvent::Updated(snap) => {
             let mut lines = Vec::new();
             for event in events_of(&snap, seen_actions) {
+                if let (Some(tx), Some(n)) = (notices, notice(&event)) {
+                    let _ = tx.send(n);
+                }
                 lines.push(proto::encode(&ServerMsg::Event {
                     event: Box::new(event),
                 }));

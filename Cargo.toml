@@ -22,4 +22,5 @@ dirs = "6"
 chrono = "0.4"
 regex = "1"
 globset = "0.4"
+zbus = { version = "6", default-features = false, features = ["tokio", "proxy"] }
 rusqlite = { version = "0.44", features = ["bundled"] }

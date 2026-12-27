@@ -35,7 +35,7 @@ async fn start(config: Config) -> Harness {
     let listener = UnixListener::bind(&path).unwrap();
     let (etx, erx) = mpsc::unbounded_channel();
     let (rtx, rrx) = mpsc::unbounded_channel();
-    tokio::spawn(serve(listener, erx, rtx, config));
+    tokio::spawn(serve(listener, erx, rtx, config, None));
     Harness {
         events: etx,
         refreshes: rrx,
