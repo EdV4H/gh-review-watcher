@@ -63,7 +63,8 @@ jobs:
 
   linux-package:
     name: Linux package on Arch
-    runs-on: ubuntu-latest
+    # Not the latest: the window needs a glibc as new as the one it is built on.
+    runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@v6
       - uses: dtolnay/rust-toolchain@stable

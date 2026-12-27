@@ -169,7 +169,8 @@ jobs:
   linux:
     name: Linux (CLI + window)
     needs: version
-    runs-on: ubuntu-latest
+    # Not the latest: the window needs a glibc as new as the one it is built on.
+    runs-on: ubuntu-24.04
     env:
       VERSION: ${{ needs.version.outputs.version }}
     steps:
