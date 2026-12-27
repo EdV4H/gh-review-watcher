@@ -63,13 +63,18 @@ jobs:
 
   linux-package:
     name: Linux package on Arch
-    runs-on: ubuntu-latest
+    # Not the latest: the window needs a glibc as new as the one it is built on.
+    runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@v6
       - uses: dtolnay/rust-toolchain@stable
         with:
           targets: x86_64-unknown-linux-musl
       - uses: Swatinem/rust-cache@v2
+        with:
+          # The cache's key does not have the Ubuntu version, and sqlite from
+          # another one made the daemon crash at its start.
+          key: ubuntu-24.04
       - name: Build the package
         run: |
           sudo apt-get update && sudo apt-get install -y musl-tools
@@ -106,6 +111,12 @@ jobs:
           test -x result/share/gh-review-watcher/scripts/auto-review
           result/share/gh-review-watcher/bin/gh --version
           result/share/gh-review-watcher/bin/jq --version
+      - name: Open the window (Linux)
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update && sudo apt-get install -y xvfb xdotool
+          test -s result/share/applications/io.github.edv4h.gh-review-watcher.desktop
+          .github/scripts/linux-gui-test.sh result/bin/gh-review-watcher-gui
       - name: nix flake check
         run: nix flake check -L
 

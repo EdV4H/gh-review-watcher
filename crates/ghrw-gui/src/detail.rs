@@ -22,7 +22,7 @@ fn needed_summary_action(pr: &Pr) -> Option<&str> {
 }
 
 /// What the summary screen's main button does, and what its menu holds.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Commands {
     /// The obvious next step: what the verdict recommends, or making a
     /// summary when there is none. `None` when nothing stands out, so that a

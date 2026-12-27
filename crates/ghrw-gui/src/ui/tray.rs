@@ -3,7 +3,7 @@
 
 use iced::futures::channel::mpsc::{self as events, Sender};
 use iced::futures::{SinkExt, Stream};
-use ksni::menu::{MenuItem, StandardItem};
+use ksni::menu::{CheckmarkItem, MenuItem, StandardItem};
 use ksni::{Icon, ToolTip, TrayMethods};
 use tokio::sync::mpsc;
 
@@ -16,6 +16,8 @@ pub struct Status {
     pub count: usize,
     /// Why the count may be out of date, if it may.
     pub problem: Option<String>,
+    /// The icon starts at login.
+    pub at_login: bool,
 }
 
 impl Status {
@@ -36,6 +38,7 @@ pub enum Event {
     Shown(bool),
     Clicked,
     Refresh,
+    AtLogin(bool),
     Quit,
 }
 
@@ -98,6 +101,15 @@ impl ksni::Tray for Tray {
             item("一覧を開く／閉じる", Event::Clicked),
             item("取り直す", Event::Refresh),
             MenuItem::Separator,
+            CheckmarkItem {
+                label: "ログイン時に起動する".into(),
+                checked: self.status.at_login,
+                activate: Box::new(|tray: &mut Self, _| {
+                    tray.send(Event::AtLogin(!tray.status.at_login))
+                }),
+                ..CheckmarkItem::default()
+            }
+            .into(),
             item("終了", Event::Quit),
         ]
     }
@@ -270,6 +282,7 @@ mod tests {
         Status {
             count,
             problem: None,
+            ..Status::default()
         }
     }
 
@@ -291,6 +304,7 @@ mod tests {
         let status = Status {
             count: 3,
             problem: Some("切断".into()),
+            ..Status::default()
         };
         assert!(!draw(&status).concat().contains('#'));
         assert_eq!(status.text(), "daemon: 切断");

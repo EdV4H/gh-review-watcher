@@ -4,6 +4,7 @@
 pub mod board;
 pub mod describe;
 pub mod detail;
+pub mod draft;
 pub mod health;
 
 #[cfg(target_os = "linux")]

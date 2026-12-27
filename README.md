@@ -283,16 +283,18 @@ gh-review-watcher service uninstall   # 止めて登録を外す（設定と記�
 
 ### 画面アプリ（Linux）
 
-`gh-review-watcher-gui` は、daemon につなぐ Linux 用のウィンドウです。まだ配布ファイルには入っていないので、`cargo run --release -p ghrw-gui` で起動します。
+`gh-review-watcher-gui` は、daemon につなぐ Linux 用のウィンドウです。`install.sh` か Nix で入れると、アプリのメニューに「gh-review-watcher」が出ます。
 
 - メニューバーアプリと同じ 4 タブ、時間、「まとめあり」、検索（`/`）、作者とリポジトリの絞り込みがあります。並び順も同じです。
 - パネルのトレイに「今やること」の件数が出ます。クリックで一覧を開閉します。ウィンドウを閉じてもトレイに残り、トレイの無いデスクトップでは終了します。
+- トレイのメニューの「ログイン時に起動する」で、ログインしたときにトレイだけで起動します（`~/.config/autostart` に登録します）。
 - 行のクリックか `Enter`、`Space` で、その PR のまとめ（Claude の要約と指摘）を開きます。まとめが無ければ、PR の説明、変更行数、変更ファイルが出ます。`Esc` か `Space` で一覧に戻ります。アサインされた PR のクリックは `[on_select]` で、まとめの画面は右クリックで開きます。
 - まとめの画面の下のボタンで、Claude のおすすめか「まとめを作る」を実行します。ほかの `[[actions]]` は隣の「ほかの操作」から選べます。実行中はボタンの代わりにそう出ます。ルールの追加（この作者 / このリポジトリ / このラベル → 方針。見直し日は 30 日後）もここでできます。
+- `[submit_review]` があれば、「ほかの操作」の「指摘を選んでインラインコメントで送る…」で、送る指摘を選び、文面を直して、コメント / 変更依頼 / Approve のどれかで 1 つのレビューとして送れます。`Esc` でまとめに戻っても、書きかけは画面アプリを終了するまで残ります。
 - `o` で `[on_select]` を実行し、無ければブラウザで PR を開きます。`j` / `k`（↑↓）、`1`〜`4`、`Tab`、`s`、`r` も TUI と同じです。
 - 明るい表示と暗い表示は、デスクトップの設定に合わせます。
 - 左下に daemon の状態が出ます。クリックすると「再接続」「起動」「再起動」「停止」「ログを開く」が選べます。起動と停止には `gh-review-watcher service` を使います。
-- `gh-review-watcher-gui --toggle` で一覧を開閉できます。デスクトップのショートカットに割り当てて使います。`--tray` はトレイだけで起動します。
+- `gh-review-watcher-gui --toggle` で一覧を開閉できます。デスクトップのショートカットに割り当てて使います（KDE では「システム設定」→「ショートカット」→ gh-review-watcher の「一覧を開く／閉じる」）。`--tray` はトレイだけで起動します。
 - 通知は daemon が出します（上の「デスクトップの通知（Linux）」）。
 
 ### メニューバーアプリ（macOS）
@@ -385,17 +387,17 @@ xattr -dr com.apple.quarantine /Applications/GhReviewWatcherBar.app
 
 ### Linux（SteamOS を含む）
 
-v0.2.0 以降の x86_64 版を `~/.local` に入れ、daemon の常駐まで済ませます。管理者権限は要りません。
+v0.2.0 以降の x86_64 版を `~/.local` に入れ、daemon の常駐と、[画面アプリ](#画面アプリlinux)のメニューへの登録まで済ませます。管理者権限は要りません。
 
 ```bash
 curl -fsSL https://raw.githubusercontent.com/EdV4H/gh-review-watcher/master/install.sh | bash -s -- --with-tools
 gh auth login            # まだなら
-gh-review-watcher        # 一覧を開く
+gh-review-watcher        # 端末で一覧を開く。アプリのメニューの「gh-review-watcher」は画面アプリ
 ```
 
 - `--with-tools` は、`gh` と `jq` が無いときに公式の配布ファイルを `~/.local/bin` に入れます。まとめを作るには [Claude Code](https://code.claude.com/docs/en/setup) も入れてください。
 - `config.toml` が無ければ、[examples/config.starter.toml](examples/config.starter.toml) の内容で動きます。
-- 新しい版に上げるときは、同じコマンドをもう一度実行します。
+- 新しい版に上げるときは、同じコマンドをもう一度実行します。画面アプリを開いていたら、終了して開き直してください。
 - 消すときは `bash -s -- --uninstall` を付けます（設定と記録は残ります）。
 - ほかに `--version X.Y.Z` と `--no-service` があります。
 
@@ -419,7 +421,7 @@ gh-review-watcher = {
 };
 ```
 
-まとめや判定のスクリプトと、`gh`、`jq` も入っています。Linux では、入れたあとに `gh-review-watcher service install` を実行すると常駐します。
+まとめや判定のスクリプトと、`gh`、`jq` も入っています。Linux では画面アプリ `gh-review-watcher-gui` も入ります。入れたあとに `gh-review-watcher service install` を実行すると常駐します。
 
 ### Cargo
 

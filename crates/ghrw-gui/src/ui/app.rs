@@ -1,21 +1,26 @@
 //! The state of the window and what changes it. Drawing is in `view`.
 
+use super::autostart;
 use super::control::{self, Request};
+use super::inline::{self, Editing, Part};
 use super::link::{self, Target};
 use super::service;
 use super::tray::{self, APP_ID};
 use crate::board::{parse_time, Board, Narrow, Shown, Tab, TimeFilter};
 use crate::describe;
 use crate::detail::RULE_REVIEW_DAYS;
+use crate::draft::can_inline;
 use crate::health::{Command, Facts, Link, Service, State};
 use chrono::{DateTime, Utc};
 use ghrw_core::platform;
 use ghrw_core::rules::Policy;
 use ghrw_proto::{ClientMsg, Pr, RuleTarget, ServerMsg, PROTOCOL_VERSION};
 use iced::keyboard::{key::Named, Key, Modifiers};
+use iced::mouse::ScrollDelta;
 use iced::theme::Mode;
-use iced::widget::{markdown, operation, selector};
+use iced::widget::{markdown, operation, selector, text_editor};
 use iced::{system, window, Size, Subscription, Task, Theme};
+use std::collections::HashMap;
 use std::path::PathBuf;
 use std::time::{Duration, Instant};
 use tokio::sync::mpsc::UnboundedSender;
@@ -49,8 +54,8 @@ pub enum Message {
     Focus(bool),
 
     Key(Key, Modifiers),
-    /// Esc in the search field.
-    SearchEscaped,
+    /// Esc in the search field or an editor.
+    FieldEscaped,
     Tab(Tab),
     Filter(TimeFilter),
     SummaryOnly(bool),
@@ -70,6 +75,15 @@ pub enum Message {
     RuleTarget(RuleTarget),
     RulePolicy(Policy),
     AddRule,
+    /// Open the inline comments of the PR that is shown.
+    Inline,
+    Pick(usize, bool),
+    /// One of `draft::EVENTS`.
+    Event(&'static str),
+    Edit(Part, text_editor::Action),
+    /// The wheel over an editor.
+    Wheel(ScrollDelta),
+    SendInline,
     OpenUrl(String),
     /// Where the highlighted row and the list are, to bring it into view.
     Reveal(Option<selector::Target>, Option<selector::Target>),
@@ -106,6 +120,8 @@ pub struct Detail {
     pub show_files: bool,
     pub rule_target: Option<RuleTarget>,
     pub rule_policy: Option<Policy>,
+    /// Its inline comments are open.
+    pub inline: bool,
 }
 
 impl Detail {
@@ -118,6 +134,7 @@ impl Detail {
             show_files: false,
             rule_target: None,
             rule_policy: None,
+            inline: false,
         };
         detail.read_body(pr);
         detail
@@ -145,6 +162,8 @@ pub struct App {
     tray: Option<UnboundedSender<tray::Status>>,
     tray_shown: bool,
     tray_status: tray::Status,
+    /// Whether the tray icon starts at login.
+    at_login: bool,
     last_tick: DateTime<Utc>,
 
     mode: Mode,
@@ -154,6 +173,8 @@ pub struct App {
     pub shown: Shown,
     pub selected: usize,
     pub detail: Option<Detail>,
+    /// Inline comments being written, by PR. They stay until quitting.
+    drafts: HashMap<(String, u64), Editing>,
     pub facts: Facts,
     /// The daemon's protocol version, when it is another one.
     pub other_version: Option<u32>,
@@ -176,6 +197,7 @@ impl App {
             tray: None,
             tray_shown: false,
             tray_status: tray::Status::default(),
+            at_login: false,
             last_tick: Utc::now(),
             mode: Mode::None,
             now: Utc::now(),
@@ -183,6 +205,7 @@ impl App {
             shown: Shown::default(),
             selected: 0,
             detail: None,
+            drafts: HashMap::new(),
             facts: Facts::default(),
             other_version: None,
             poll_error: None,
@@ -205,6 +228,17 @@ impl App {
         let detail = self.detail.as_ref()?;
         let pr = self.board.prs.iter().find(|pr| detail.is_of(pr))?;
         Some((detail, pr))
+    }
+
+    /// The inline comments, while they are open.
+    pub fn editing(&self) -> Option<&Editing> {
+        let detail = self.detail.as_ref().filter(|d| d.inline)?;
+        self.drafts.get(&(detail.repo.clone(), detail.number))
+    }
+
+    fn editing_mut(&mut self) -> Option<&mut Editing> {
+        let detail = self.detail.as_ref().filter(|d| d.inline)?;
+        self.drafts.get_mut(&(detail.repo.clone(), detail.number))
     }
 
     pub fn theme(&self) -> Theme {
@@ -271,7 +305,9 @@ impl App {
             }
 
             Message::Key(key, modifiers) => return self.key(key, modifiers),
-            Message::SearchEscaped => self.narrow(|n| n.text.clear()),
+            // An editor only loses the focus.
+            Message::FieldEscaped if self.detail.is_some() => {}
+            Message::FieldEscaped => self.narrow(|n| n.text.clear()),
             Message::Tab(tab) => {
                 self.shown.tab = tab;
                 return self.back_to_top();
@@ -327,6 +363,32 @@ impl App {
                 }
             }
             Message::AddRule => self.add_rule(),
+            Message::Inline => self.open_inline(),
+            Message::Pick(i, on) => {
+                if let Some(picked) = self.editing_mut().and_then(|e| e.draft.picked.get_mut(i)) {
+                    *picked = on;
+                }
+            }
+            Message::Event(event) => {
+                if let Some(e) = self.editing_mut() {
+                    e.draft.event = event;
+                }
+            }
+            Message::Edit(part, action) => {
+                if let Some(e) = self.editing_mut() {
+                    e.edit(part, action);
+                }
+            }
+            Message::Wheel(delta) => {
+                // As far as a scrollable goes.
+                let y = match delta {
+                    ScrollDelta::Lines { y, .. } => y * 60.0,
+                    ScrollDelta::Pixels { y, .. } => y,
+                };
+                let by = operation::AbsoluteOffset { x: 0.0, y: -y };
+                return drawn(operation::scroll_by(inline::PAGE, by));
+            }
+            Message::SendInline => self.send_inline(),
             Message::OpenUrl(url) => return open(url),
             Message::Reveal(Some(row), Some(list)) => return scroll_into_view(&row, &list),
             Message::RevealSelected => return self.reveal(),
@@ -560,6 +622,12 @@ impl App {
             }
             tray::Event::Clicked => return self.toggle(),
             tray::Event::Refresh => return self.handle(Message::Refresh),
+            tray::Event::AtLogin(on) => {
+                if let Err(e) = autostart::set(on) {
+                    self.notice = Some(e);
+                }
+                self.at_login = autostart::is_on();
+            }
             tray::Event::Quit => return self.quit(),
         }
         Task::none()
@@ -574,6 +642,7 @@ impl App {
                 State::Connected | State::Connecting => None,
                 _ => Some(state.label().to_string()),
             },
+            at_login: self.at_login,
         };
         if status != self.tray_status {
             if let Some(tray) = &self.tray {
@@ -599,6 +668,14 @@ impl App {
     fn key(&mut self, key: Key, modifiers: Modifiers) -> Task<Message> {
         if modifiers.control() || modifiers.alt() || modifiers.logo() {
             return Task::none();
+        }
+        // The letters are for the texts there.
+        if self.editing().is_some() {
+            return match key {
+                Key::Named(Named::Escape) if self.confirm.is_some() => self.handle(Message::Cancel),
+                Key::Named(Named::Escape) => self.back(),
+                _ => Task::none(),
+            };
         }
         if self.detail.is_some() {
             return match key.as_ref() {
@@ -693,8 +770,60 @@ impl App {
         self.detail = self.selected_pr().as_ref().map(Detail::of);
     }
 
-    /// To the list, with the PR that was open in view. It may have moved.
+    fn open_inline(&mut self) {
+        let Some((_, pr)) = self.detail_pr() else {
+            return;
+        };
+        if !can_inline(pr, self.board.has_submit_review) {
+            return;
+        }
+        let pr = pr.clone();
+        self.keep_draft(&pr);
+    }
+
+    /// Show the draft that belongs to the PR's verdict; a new verdict starts
+    /// a new one, and without findings there is none.
+    fn keep_draft(&mut self, pr: &Pr) {
+        let found = pr.verdict.as_ref().filter(|v| !v.findings.is_empty());
+        if let Some(v) = found {
+            let key = (pr.repo.clone(), pr.number);
+            if !self.drafts.get(&key).is_some_and(|e| e.is_of(v)) {
+                self.drafts.insert(key, Editing::of(v));
+            }
+        }
+        if let Some(d) = &mut self.detail {
+            d.inline = found.is_some();
+        }
+    }
+
+    /// The draft stays, in case sending fails.
+    fn send_inline(&mut self) {
+        let (Some((_, pr)), Some(editing)) = (self.detail_pr(), self.editing()) else {
+            return;
+        };
+        let review = editing.review();
+        if !inline::can_send(pr, &review) {
+            return;
+        }
+        let msg = ClientMsg::SubmitReview {
+            repo: pr.repo.clone(),
+            number: pr.number,
+            review,
+        };
+        if self.send(msg) {
+            if let Some(d) = &mut self.detail {
+                d.inline = false;
+            }
+        }
+    }
+
+    /// From the inline comments to the summary, from there to the list, with
+    /// the PR that was open in view. It may have moved.
     fn back(&mut self) -> Task<Message> {
+        if let Some(d) = self.detail.as_mut().filter(|d| d.inline) {
+            d.inline = false;
+            return Task::none();
+        }
         let Some(detail) = self.detail.take() else {
             return Task::none();
         };
@@ -712,8 +841,13 @@ impl App {
             return;
         };
         if let Some(pr) = self.board.prs.iter().find(|pr| detail.is_of(pr)) {
-            detail.read_body(pr);
+            let pr = pr.clone();
+            detail.read_body(&pr);
+            let inline = detail.inline;
             self.detail = Some(detail);
+            if inline {
+                self.keep_draft(&pr);
+            }
         }
     }
 
@@ -808,8 +942,8 @@ fn on_event(
     let captured = status == iced::event::Status::Captured;
     match event {
         iced::Event::Keyboard(KeyPressed { key, modifiers, .. }) => match key {
-            Key::Named(Named::Escape) if captured => Some(Message::SearchEscaped),
-            // Typed into the search field.
+            Key::Named(Named::Escape) if captured => Some(Message::FieldEscaped),
+            // Typed into a field.
             _ if captured => None,
             key => Some(Message::Key(key, modifiers)),
         },
@@ -840,6 +974,7 @@ fn subscription(app: &App) -> Subscription<Message> {
 pub fn run(socket: PathBuf, show: bool) -> iced::Result {
     let boot = move || {
         let mut app = App::new(socket.clone());
+        app.at_login = autostart::is_on();
         let open = if show { app.present() } else { Task::none() };
         let mode = system::theme().map(Message::Mode);
         (app, Task::batch([open, mode, ask_service()]))
@@ -1024,6 +1159,89 @@ mod tests {
         assert!(app.detail.is_some());
     }
 
+    fn finding(severity: &str, line: u32) -> ghrw_proto::Finding {
+        ghrw_proto::Finding {
+            severity: severity.into(),
+            title: "題".into(),
+            path: "a.rs".into(),
+            line_start: line,
+            ..Default::default()
+        }
+    }
+
+    fn reviewed(sha: &str) -> ServerMsg {
+        let mut pr = pr(1, "review");
+        pr.head_sha = sha.into();
+        pr.verdict = Some(ghrw_proto::Verdict {
+            state: "done".into(),
+            reviewed_sha: sha.into(),
+            must: 1,
+            findings: vec![finding("must", 1), finding("nit", 2)],
+            ..Default::default()
+        });
+        let mut msg = snapshot(vec![pr], true);
+        if let ServerMsg::Snapshot {
+            has_submit_review, ..
+        } = &mut msg
+        {
+            *has_submit_review = true;
+        }
+        msg
+    }
+
+    #[test]
+    fn inline_comments_are_edited_and_sent() {
+        let (mut app, mut sent) = connected();
+        receive(&mut app, reviewed("h"));
+        press(&mut app, "Enter");
+        let _ = app.update(Message::Inline);
+        let _ = app.update(Message::Pick(1, true));
+        let _ = app.update(Message::Event("COMMENT"));
+        let typed = text_editor::Action::Edit(text_editor::Edit::Insert('あ'));
+        let _ = app.update(Message::Edit(Part::Comment(1), typed.clone()));
+        let _ = app.update(Message::Edit(Part::Body, typed));
+        // Letters and Space are not commands here, and nothing is lost by
+        // going back or by a new snapshot.
+        press(&mut app, "o");
+        press(&mut app, "Space");
+        let _ = app.update(Message::FieldEscaped);
+        assert!(app.editing().is_some());
+        press(&mut app, "Escape");
+        assert!(app.editing().is_none() && app.detail.is_some());
+        let _ = app.update(Message::Inline);
+        receive(&mut app, reviewed("h"));
+        let _ = app.update(Message::SendInline);
+        let ClientMsg::SubmitReview { number, review, .. } = sent.try_recv().unwrap() else {
+            panic!("no review")
+        };
+        assert_eq!((number, review.sha.as_str()), (1, "h"));
+        assert_eq!(review.event, "COMMENT");
+        assert_eq!(review.body.trim(), "あ");
+        assert_eq!(review.comments.len(), 2);
+        assert!(review.comments[1].body.starts_with("あ"));
+        assert!(app.editing().is_none());
+        assert!(sent.try_recv().is_err());
+        // Still there if it failed.
+        let _ = app.update(Message::Inline);
+        assert!(app.editing().unwrap().draft.is_picked(1));
+    }
+
+    #[test]
+    fn a_new_verdict_starts_a_new_draft() {
+        let (mut app, _sent) = connected();
+        receive(&mut app, reviewed("h"));
+        press(&mut app, "Enter");
+        let _ = app.update(Message::Inline);
+        let _ = app.update(Message::Pick(0, false));
+        receive(&mut app, reviewed("h2"));
+        assert_eq!(app.editing().unwrap().draft.sha, "h2");
+        assert!(app.editing().unwrap().draft.is_picked(0));
+        receive(&mut app, snapshot(vec![pr(1, "review")], true));
+        assert!(app.editing().is_none() && app.detail.is_some());
+        let _ = app.update(Message::Inline);
+        assert!(app.editing().is_none(), "nothing to send");
+    }
+
     #[test]
     fn a_rule_needs_a_target_and_a_policy() {
         let (mut app, mut sent) = connected();
@@ -1079,7 +1297,7 @@ mod tests {
         let _ = app.update(Message::Search("nothing".into()));
         assert_eq!(app.rows().len(), 0);
         // In the field it drops the text, in the list everything.
-        let _ = app.update(Message::SearchEscaped);
+        let _ = app.update(Message::FieldEscaped);
         assert_eq!(app.rows().len(), 1);
         press(&mut app, "Escape");
         assert_eq!(app.rows().len(), 3);
