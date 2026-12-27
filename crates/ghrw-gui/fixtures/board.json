@@ -1,0 +1,47 @@
+{
+  "now": "2026-12-20T12:00:00Z",
+  "snapshot": {
+    "type": "snapshot",
+    "prs": [
+      {"repo": "acme/web", "number": 4324, "title": "Fix the recap", "author": "alice", "url": "https://github.com/acme/web/pull/4324", "updated_at": "2026-12-20T00:00:00Z", "labels": ["bug"], "kind": "review", "status": "new", "status_label": "新着", "needs_me": true, "review_requested": true, "assigned": false, "head_sha": "s", "policy": null, "policy_label": null, "rule": null, "verdict": null},
+      {"repo": "acme/web", "number": 432, "title": "Bump deps", "author": "alice-bot", "url": "https://github.com/acme/web/pull/432", "updated_at": "2026-12-20T05:00:00Z", "labels": [], "kind": "review", "status": "new", "status_label": null, "needs_me": true, "review_requested": true, "assigned": false, "head_sha": "s", "policy": null, "policy_label": null, "rule": null, "verdict": null},
+      {"repo": "acme/api", "number": 7, "title": "Recap API", "author": "bob", "url": "https://github.com/acme/api/pull/7", "updated_at": "2026-12-16T00:00:00Z", "labels": [], "kind": "review", "status": "decide", "status_label": null, "needs_me": true, "review_requested": true, "assigned": false, "head_sha": "s", "policy": null, "policy_label": null, "rule": null, "verdict": {"state": "done", "reviewed_sha": "s", "must": 0, "want": 0, "nit": 0, "recommend": null, "report": null}},
+      {"repo": "acme/api", "number": 8, "title": "Rename", "author": "bob", "url": "https://github.com/acme/api/pull/8", "updated_at": "2026-12-20T11:00:00Z", "labels": [], "kind": "review", "status": "waiting_author", "status_label": null, "needs_me": false, "review_requested": true, "assigned": false, "head_sha": "s", "policy": null, "policy_label": null, "rule": null, "verdict": {"state": "reviewing", "reviewed_sha": "s", "must": 0, "want": 0, "nit": 0, "recommend": null, "report": null}},
+      {"repo": "acme/web", "number": 9, "title": "Old one", "author": "carol", "url": "https://github.com/acme/web/pull/9", "updated_at": "2026-11-01T00:00:00Z", "labels": [], "kind": "review", "status": "approved", "status_label": null, "needs_me": false, "review_requested": true, "assigned": false, "head_sha": "s", "policy": null, "policy_label": null, "rule": null, "verdict": {"state": "skipped", "reviewed_sha": "s", "must": 0, "want": 0, "nit": 0, "recommend": null, "report": null}},
+      {"repo": "acme/web", "number": 10, "title": "No time", "author": "carol", "url": "https://github.com/acme/web/pull/10", "updated_at": "?", "labels": [], "kind": "review", "status": "approved", "status_label": null, "needs_me": false, "review_requested": true, "assigned": false, "head_sha": "s", "policy": null, "policy_label": null, "rule": null, "verdict": null},
+      {"repo": "acme/web", "number": 11, "title": "My broken PR", "author": "me", "url": "https://github.com/acme/web/pull/11", "updated_at": "2026-12-19T00:00:00Z", "labels": [], "kind": "mine", "status": "ci_failed", "status_label": null, "needs_me": true, "review_requested": false, "assigned": false, "head_sha": "s", "policy": null, "policy_label": null, "rule": null, "verdict": null},
+      {"repo": "acme/web", "number": 12, "title": "My ready PR", "author": "me", "url": "https://github.com/acme/web/pull/12", "updated_at": "2026-12-20T00:00:00Z", "labels": [], "kind": "mine", "status": "ready", "status_label": null, "needs_me": false, "review_requested": false, "assigned": false, "head_sha": "s", "policy": null, "policy_label": null, "rule": null, "verdict": null},
+      {"repo": "acme/api", "number": 13, "title": "Assigned", "author": "dave", "url": "https://github.com/acme/api/pull/13", "updated_at": "2026-12-20T00:00:00Z", "labels": [], "kind": "assigned", "status": null, "status_label": null, "needs_me": false, "review_requested": false, "assigned": true, "head_sha": "s", "policy": null, "policy_label": null, "rule": null, "verdict": null}
+    ],
+    "auto_actions": [
+      {"at": "2026-12-20T09:00:00Z", "repo": "acme/web", "number": 4324, "action": "approve", "policy": "p", "rule": "r", "sha": "s", "note": ""},
+      {"at": "2026-12-19T09:00:00Z", "repo": "acme/old", "number": 1, "action": "comment", "policy": "p", "rule": "r", "sha": "s", "note": "naming"}
+    ],
+    "warnings": [],
+    "polled_at": "",
+    "actions": []
+  },
+  "cases": [
+    {"name": "today: needs me, by status, then newest", "tab": "today", "rows": ["acme/web#432", "acme/web#4324", "acme/api#7", "acme/web#11"], "authors": ["alice 1", "alice-bot 1", "bob 1", "me 1"], "repos": ["acme/web 3", "acme/api 1"]},
+    {"name": "review: everything but mine", "tab": "review", "rows": ["acme/web#432", "acme/web#4324", "acme/api#7", "acme/api#8", "acme/web#10", "acme/web#9", "acme/api#13"]},
+    {"name": "mine", "tab": "mine", "rows": ["acme/web#11", "acme/web#12"]},
+    {"name": "auto keeps the daemon's order", "tab": "auto", "rows": ["acme/web#4324", "acme/old#1"], "authors": ["alice 1"]},
+    {"name": "24h keeps unreadable times", "tab": "review", "filter": "day", "rows": ["acme/web#432", "acme/web#4324", "acme/api#8", "acme/web#10", "acme/api#13"]},
+    {"name": "7d", "tab": "review", "filter": "week", "rows": ["acme/web#432", "acme/web#4324", "acme/api#7", "acme/api#8", "acme/web#10", "acme/api#13"]},
+    {"name": "time does not filter auto", "tab": "auto", "filter": "day", "rows": ["acme/web#4324", "acme/old#1"]},
+    {"name": "summary only: done or skipped", "tab": "review", "summary_only": true, "rows": ["acme/api#7", "acme/web#9"]},
+    {"name": "words match any field", "tab": "today", "text": "recap", "rows": ["acme/web#4324", "acme/api#7"]},
+    {"name": "all words must match, any case", "tab": "today", "text": " recap  ALICE ", "rows": ["acme/web#4324"]},
+    {"name": "labels", "tab": "today", "text": "bug", "rows": ["acme/web#4324"]},
+    {"name": "status", "tab": "today", "text": "新着", "rows": ["acme/web#4324"]},
+    {"name": "blank text narrows nothing", "tab": "mine", "text": "  ", "rows": ["acme/web#11", "acme/web#12"]},
+    {"name": "numbers match from the start", "tab": "today", "text": "432", "rows": ["acme/web#432", "acme/web#4324"]},
+    {"name": "# is a number only", "tab": "today", "text": "#4324", "rows": ["acme/web#4324"]},
+    {"name": "# not from the middle", "tab": "today", "text": "#24", "rows": []},
+    {"name": "author is exact, any case", "tab": "today", "author": "Alice", "rows": ["acme/web#4324"], "authors": ["alice 1", "alice-bot 1", "bob 1", "me 1"]},
+    {"name": "author and repo together", "tab": "today", "author": "alice", "repo": "acme/web", "rows": ["acme/web#4324"], "authors": ["alice 1", "alice-bot 1", "me 1"], "repos": ["acme/web 1"]},
+    {"name": "auto by author", "tab": "auto", "author": "alice", "rows": ["acme/web#4324"]},
+    {"name": "auto by note", "tab": "auto", "text": "naming", "rows": ["acme/old#1"]},
+    {"name": "auto by title of the PR", "tab": "auto", "text": "fix", "rows": ["acme/web#4324"]}
+  ]
+}

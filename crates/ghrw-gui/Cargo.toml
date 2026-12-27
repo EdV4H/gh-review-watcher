@@ -1,0 +1,30 @@
+[package]
+name = "ghrw-gui"
+description = "Window and tray icon for gh-review-watcher on Linux"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[[bin]]
+name = "gh-review-watcher-gui"
+path = "src/main.rs"
+
+# What the list shows is decided in plain Rust and tested everywhere; the
+# window itself is Linux only (macOS has the menu bar app in gui/macos).
+[dependencies]
+ghrw-core.workspace = true
+ghrw-proto.workspace = true
+chrono.workspace = true
+
+[target.'cfg(target_os = "linux")'.dependencies]
+ghrw-daemon.workspace = true
+tokio.workspace = true
+iced.workspace = true
+ksni.workspace = true
+
+[dev-dependencies]
+serde.workspace = true
+serde_json.workspace = true
+
+[target.'cfg(target_os = "linux")'.dev-dependencies]
+zbus = { workspace = true, features = ["service"] }

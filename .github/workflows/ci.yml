@@ -37,6 +37,11 @@ jobs:
         run: cargo test --locked
       - name: Clippy
         run: cargo clippy --locked --all-targets -- -D warnings
+      - name: Open the window (Linux)
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update && sudo apt-get install -y xvfb xdotool libxkbcommon-x11-0 fonts-noto-cjk
+          .github/scripts/linux-gui-test.sh target/debug/gh-review-watcher-gui
 
   linux-service:
     name: systemd user service (Linux)
