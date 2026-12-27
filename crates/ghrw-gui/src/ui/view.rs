@@ -1,4 +1,4 @@
-//! Drawing the list.
+//! Drawing the window: the list, its filters and the footer.
 
 use super::app::{row_id, App, Message, LIST, SEARCH};
 use crate::board::{ago, has_summary, repo_name, Choice, Tab, TimeFilter};
@@ -6,17 +6,18 @@ use crate::health::{Command, Link, Service, State, Tone};
 use ghrw_proto::{AutoAction, Pr, Verdict, PROTOCOL_VERSION, SUBMIT_REVIEW};
 use iced::widget::text::Wrapping;
 use iced::widget::{
-    button, column, container, pick_list, row, rule, scrollable, space, text, text_input,
+    button, column, container, mouse_area, pick_list, row, rule, scrollable, space, text,
+    text_input,
 };
 use iced::{border, window, Alignment, Background, Border, Color, Element, Fill, Font, Theme};
 use std::fmt;
 
-type El<'a> = Element<'a, Message>;
+pub(super) type El<'a> = Element<'a, Message>;
 
-const SMALL: f32 = 12.0;
-const NORMAL: f32 = 14.0;
+pub(super) const SMALL: f32 = 12.0;
+pub(super) const NORMAL: f32 = 14.0;
 
-fn bold() -> Font {
+pub(super) fn bold() -> Font {
     Font {
         weight: iced::font::Weight::Bold,
         ..Font::with_name("Noto Sans CJK JP")
@@ -34,35 +35,38 @@ fn pick(theme: &Theme, light: u32, dark: u32) -> Color {
     Color::from_rgb8((c >> 16) as u8, (c >> 8) as u8, c as u8)
 }
 
-fn red(t: &Theme) -> Color {
+pub(super) fn red(t: &Theme) -> Color {
     pick(t, 0xb42318, 0xff8a80)
 }
-fn orange(t: &Theme) -> Color {
+pub(super) fn orange(t: &Theme) -> Color {
     pick(t, 0xa84a00, 0xffb060)
 }
 fn purple(t: &Theme) -> Color {
     pick(t, 0x7a3fc0, 0xcfa5ff)
 }
-fn green(t: &Theme) -> Color {
+pub(super) fn green(t: &Theme) -> Color {
     pick(t, 0x1a7f37, 0x6fd58a)
 }
-fn blue(t: &Theme) -> Color {
+pub(super) fn blue(t: &Theme) -> Color {
     pick(t, 0x0b63c4, 0x7db8ff)
 }
-fn grey(t: &Theme) -> Color {
+pub(super) fn grey(t: &Theme) -> Color {
     pick(t, 0x5c6670, 0xa3adb8)
 }
 
-type Paint = fn(&Theme) -> Color;
+pub(super) type Paint = fn(&Theme) -> Color;
 
-fn note<'a>(s: impl text::IntoFragment<'a>, paint: Paint) -> text::Text<'a> {
+pub(super) fn note<'a>(s: impl text::IntoFragment<'a>, paint: Paint) -> text::Text<'a> {
     text(s).size(SMALL).style(move |t: &Theme| text::Style {
         color: Some(paint(t)),
     })
 }
 
 /// A quiet button: outlined, filled when `on`.
-fn small_button<'a>(label: impl text::IntoFragment<'a>, on: bool) -> button::Button<'a, Message> {
+pub(super) fn small_button<'a>(
+    label: impl text::IntoFragment<'a>,
+    on: bool,
+) -> button::Button<'a, Message> {
     button(text(label).size(SMALL))
         .padding([4, 10])
         .style(move |t: &Theme, status| {
@@ -86,7 +90,14 @@ fn small_button<'a>(label: impl text::IntoFragment<'a>, on: bool) -> button::But
 }
 
 pub fn view(app: &App, _window: window::Id) -> El<'_> {
-    let content = column![tabs(app), filters(app), narrow_bar(app), list(app)]
+    let page = match app.detail_pr() {
+        Some((detail, pr)) => super::summary::view(app, detail, pr),
+        None => column![tabs(app), filters(app), narrow_bar(app), list(app)]
+            .spacing(8)
+            .height(Fill)
+            .into(),
+    };
+    let content = column![page]
         .push(rule::horizontal(1))
         .push(footer(app))
         .spacing(8)
@@ -320,7 +331,11 @@ fn list_row<'a>(app: &App, i: usize, content: impl Into<El<'a>>) -> El<'a> {
         .style(row_style(selected))
         .on_press(Message::Click(i));
     let row = container(row);
-    row.id(row_id(i)).into()
+    let row = row.id(row_id(i));
+    if app.shown.tab == Tab::Auto {
+        return row.into();
+    }
+    mouse_area(row).on_right_press(Message::Details(i)).into()
 }
 
 fn scrolling<'a>(rows: Vec<El<'a>>) -> El<'a> {
@@ -431,7 +446,7 @@ fn pr_row<'a>(app: &App, pr: &'a Pr) -> El<'a> {
     line.into()
 }
 
-fn plain(t: &Theme) -> Color {
+pub(super) fn plain(t: &Theme) -> Color {
     t.extended_palette().background.base.text
 }
 
@@ -457,7 +472,7 @@ fn chip(label: &str, paint: Paint) -> El<'_> {
         .into()
 }
 
-fn badge(pr: &Pr) -> El<'_> {
+pub(super) fn badge(pr: &Pr) -> El<'_> {
     let paint: Paint = match pr.status.as_deref() {
         Some("ci_failed" | "conflict") => red,
         Some("new" | "rereview" | "decide" | "action") => orange,
@@ -539,6 +554,16 @@ impl fmt::Display for DaemonItem {
     }
 }
 
+/// For a menu that keeps its title: the title is a label, not a hint to
+/// choose something.
+pub(super) fn menu_style(t: &Theme, status: pick_list::Status) -> pick_list::Style {
+    let base = pick_list::default(t, status);
+    pick_list::Style {
+        placeholder_color: base.text_color,
+        ..base
+    }
+}
+
 fn daemon_menu(app: &App) -> El<'_> {
     let state = app.state();
     let paint: Paint = match state.tone() {
@@ -572,14 +597,7 @@ fn daemon_menu(app: &App) -> El<'_> {
     .placeholder(state.label())
     .text_size(SMALL)
     .padding([4, 8])
-    .style(|t: &Theme, status| {
-        let base = pick_list::default(t, status);
-        pick_list::Style {
-            // The state is the label here, not a hint to choose something.
-            placeholder_color: base.text_color,
-            ..base
-        }
-    });
+    .style(menu_style);
     row![dot, menu].spacing(6).align_y(Alignment::Center).into()
 }
 
