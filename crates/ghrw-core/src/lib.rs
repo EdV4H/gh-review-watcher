@@ -10,6 +10,7 @@ pub mod action;
 pub mod config;
 pub mod github;
 pub mod log;
+pub mod notice;
 pub mod platform;
 pub mod poll;
 mod process;
