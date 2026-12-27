@@ -10,7 +10,7 @@ use crossterm::{
     ExecutableCommand,
 };
 use ghrw_core::store::{self, AutoAction, Store};
-use ghrw_core::{action, config, platform};
+use ghrw_core::{action, platform};
 use ratatui::prelude::CrosstermBackend;
 use ratatui::Terminal;
 use std::io::stdout;
@@ -60,6 +60,8 @@ const USAGE: &str = "usage:
   gh-review-watcher daemon           poll and run hooks; serve TUI/GUI clients
   gh-review-watcher daemon --print-launchd-plist
                                      print a launchd agent that runs the daemon at login
+  gh-review-watcher service <command>  run the daemon at login with systemd (Linux;
+                                     see service --help)
   gh-review-watcher open <url>       open a web page in the browser (macOS and Linux)
   gh-review-watcher copy <text>      put text on the clipboard (macOS and Linux)
   gh-review-watcher record-action ...  record an automatic action (see --help)";
@@ -86,15 +88,7 @@ async fn run_daemon(args: &[String]) -> Result<(), Box<dyn std::error::Error>> {
     match args.first().map(String::as_str) {
         None => {
             ghrw_daemon::env::prepare_path();
-            // The app carries the scripts the starter buttons call; a plain
-            // binary may not, so there an absent config stays empty.
-            let cfg = if ghrw_daemon::env::in_app_bundle() && !config::has_config() {
-                ghrw_core::log::log("No config.toml: using the starter config");
-                config::Config::starter()
-            } else {
-                config::load_config()
-            };
-            ghrw_daemon::run(cfg).await?;
+            ghrw_daemon::run(ghrw_daemon::env::load_config()).await?;
             Ok(())
         }
         Some("--print-launchd-plist") => {
@@ -137,6 +131,14 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         return Ok(());
     }
 
+    if args.get(1).map(String::as_str) == Some("service") {
+        if let Err(e) = ghrw_daemon::service::run(&args[2..]) {
+            eprintln!("{e}");
+            std::process::exit(1);
+        }
+        return Ok(());
+    }
+
     if args.get(1).map(String::as_str) == Some("daemon") {
         return run_daemon(&args[2..]).await;
     }
@@ -147,8 +149,8 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     }
 
     // Commands the TUI runs itself may call this binary.
-    ghrw_daemon::env::append_own_dir();
-    let cfg = config::load_config();
+    ghrw_daemon::env::add_own_dirs();
+    let cfg = ghrw_daemon::env::load_config();
 
     // Use the daemon when one is running; otherwise poll in this process.
     let (tx, mut rx) = mpsc::unbounded_channel();

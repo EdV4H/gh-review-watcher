@@ -254,6 +254,22 @@ launchctl bootout gui/$(id -u)/io.github.edv4h.gh-review-watcher
 
 plist には今の `PATH` を書き込むので、`gh` や `claude` が見える端末で実行してください。launchd から起動したときの標準出力・標準エラーは `~/.local/state/gh-review-watcher/daemon.out.log` と `daemon.err.log` に、動作のログはこれまでどおり `/tmp/gh-review-watcher.log` に出ます（Linux では `~/.local/state/gh-review-watcher/gh-review-watcher.log`）。
 
+Linux では、systemd のユーザーサービスとして登録します。管理者権限は要りません。
+
+```bash
+gh-review-watcher service install     # 登録して起動。ログイン時にも自動で起動する。版を上げたあとももう一度実行する
+gh-review-watcher service status      # 動いているか、最後にいつ取得したか
+gh-review-watcher service restart     # config.toml を変えたとき
+gh-review-watcher service uninstall   # 止めて登録を外す（設定と記録は残る）
+```
+
+- 登録先は `~/.config/systemd/user/gh-review-watcher.service` です。全部ホームディレクトリの中なので、SteamOS のようにシステム領域が読み取り専用の OS でも使えます。
+- 起動時にログインシェル（`$SHELL -l -i`）から `PATH` を読み、`~/.local/bin` も探すので、`gh`、`claude`、`jq` は端末と同じように見つかります。
+- フックやボタンのコマンドには、実行するときのデスクトップの環境変数（`DISPLAY`、`WAYLAND_DISPLAY` など）を渡します。daemon がデスクトップより先に起動していても、ブラウザを開けます。
+- まとめの作成などが実行中のときは、一緒に止まるので `stop`、`restart`、`install`、`uninstall` を断ります。止めてよければ `--force` を付けてください。
+- 起動できないときは `journalctl --user -u gh-review-watcher` を見てください。
+- `<prefix>/bin` に置いたバイナリは、`<prefix>/share/gh-review-watcher/scripts` があればそのスクリプトを先に使い、`config.toml` が無ければ [examples/config.starter.toml](examples/config.starter.toml) の内容で動きます。
+
 ### メニューバーアプリ（macOS）
 
 `gui/macos` に、daemon につなぐ SwiftUI のメニューバーアプリがあります（macOS 13 以降）。daemon が動いていることが前提です。

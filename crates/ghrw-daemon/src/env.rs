@@ -7,7 +7,10 @@
 //! `Contents/MacOS` (for `gh-review-watcher record-action`) and
 //! `Contents/Resources/scripts` (`auto-review`, `submit-review`, ...) go in
 //! front, so the example config works without linking scripts by hand.
+//! A binary in `<prefix>/bin` gets the same from
+//! `<prefix>/share/gh-review-watcher/scripts` when that exists.
 
+use ghrw_core::config::{self, Config};
 use ghrw_core::log::log;
 use std::io::Read;
 use std::path::{Path, PathBuf};
@@ -31,6 +34,41 @@ pub fn bundle_dirs(exe: &Path) -> Option<Vec<PathBuf>> {
             contents.join("Resources").join("scripts"),
         ]
     })
+}
+
+/// `<prefix>/share/gh-review-watcher/scripts` for `exe` in `<prefix>/bin`.
+fn installed_scripts(exe: &Path) -> Option<PathBuf> {
+    let bin = exe.parent()?;
+    if bin.file_name()? != "bin" {
+        return None;
+    }
+    let dir = bin
+        .parent()?
+        .join("share")
+        .join("gh-review-watcher")
+        .join("scripts");
+    dir.is_dir().then_some(dir)
+}
+
+/// Directories that come with this binary and go in front of `PATH`.
+fn own_front_dirs() -> Vec<PathBuf> {
+    let Ok(exe) = std::env::current_exe() else {
+        return Vec::new();
+    };
+    bundle_dirs(&exe)
+        .or_else(|| installed_scripts(&exe).map(|d| vec![d]))
+        .unwrap_or_default()
+}
+
+/// The user's config. Without one, the starter config when the scripts its
+/// buttons call came with this binary; otherwise an empty one.
+pub fn load_config() -> Config {
+    if !config::has_config() && !own_front_dirs().is_empty() {
+        log("No config.toml: using the starter config");
+        Config::starter()
+    } else {
+        config::load_config()
+    }
 }
 
 /// `front` then `rest`, without repeating a directory.
@@ -111,15 +149,6 @@ fn login_shell_path() -> Option<String> {
     parse_marked(&out)
 }
 
-/// This binary runs from inside the menu bar app.
-pub fn in_app_bundle() -> bool {
-    std::env::current_exe()
-        .ok()
-        .as_deref()
-        .and_then(bundle_dirs)
-        .is_some()
-}
-
 /// Where this binary is.
 fn own_dir() -> Option<PathBuf> {
     Some(std::env::current_exe().ok()?.parent()?.to_path_buf())
@@ -130,14 +159,28 @@ fn with_last(path: &str, dir: &Path) -> String {
     join_path(&[], &format!("{path}:{}", dir.display()))
 }
 
-/// Let commands find `gh-review-watcher` (`open`, `copy`, `record-action`)
-/// even when it was started by its full path. Whatever `PATH` already has
-/// wins. Call before anything else starts threads.
-pub fn append_own_dir() {
+/// `path` with the scripts that come with this binary in front, and at the
+/// end the places `PATH` may lack: this binary's own directory (commands call
+/// `gh-review-watcher open`, `copy`, `record-action`) and, on Linux,
+/// `~/.local/bin`, where tools go when the system is read-only.
+fn with_own_dirs(path: &str) -> String {
+    let mut path = join_path(&own_front_dirs(), path);
     if let Some(dir) = own_dir() {
-        let path = std::env::var("PATH").unwrap_or_default();
-        std::env::set_var("PATH", with_last(&path, &dir));
+        path = with_last(&path, &dir);
     }
+    if cfg!(target_os = "linux") {
+        if let Some(home) = std::env::var_os("HOME") {
+            path = with_last(&path, &Path::new(&home).join(".local").join("bin"));
+        }
+    }
+    path
+}
+
+/// The part of [`prepare_path`] for a program started from a terminal, whose
+/// `PATH` is already the user's. Call before anything else starts threads.
+pub fn add_own_dirs() {
+    let path = std::env::var("PATH").unwrap_or_default();
+    std::env::set_var("PATH", with_own_dirs(&path));
 }
 
 /// Set `PATH` for the daemon and the hooks it runs (see the module docs).
@@ -150,16 +193,7 @@ pub fn prepare_path() {
             None => log("PATH: could not read the login shell's PATH; keeping the current one"),
         }
     }
-    if let Some(front) = std::env::current_exe()
-        .ok()
-        .as_deref()
-        .and_then(bundle_dirs)
-    {
-        path = join_path(&front, &path);
-    }
-    if let Some(dir) = own_dir() {
-        path = with_last(&path, &dir);
-    }
+    path = with_own_dirs(&path);
     log(&format!("PATH for hooks: {path}"));
     std::env::set_var("PATH", path);
 }
@@ -187,6 +221,18 @@ mod tests {
             bundle_dirs(Path::new("/x/Contents/MacOS/gh-review-watcher")),
             None
         );
+    }
+
+    #[test]
+    fn finds_scripts_installed_next_to_bin() {
+        let prefix = std::env::temp_dir().join(format!("ghrw-prefix-{}", std::process::id()));
+        let exe = prefix.join("bin").join("gh-review-watcher");
+        assert_eq!(installed_scripts(&exe), None);
+        let scripts = prefix.join("share/gh-review-watcher/scripts");
+        std::fs::create_dir_all(&scripts).unwrap();
+        assert_eq!(installed_scripts(&exe), Some(scripts));
+        assert_eq!(installed_scripts(&prefix.join("gh-review-watcher")), None);
+        std::fs::remove_dir_all(&prefix).unwrap();
     }
 
     #[test]

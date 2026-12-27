@@ -73,7 +73,9 @@ fn spawn_then(expanded: String, done: Option<Done>) {
 
 fn spawn_with(expanded: String, input: Option<String>, done: Option<Done>) {
     log(&format!("Running: {expanded}"));
-    match Command::new("sh")
+    let mut cmd = Command::new("sh");
+    crate::platform::use_session_env(&mut cmd);
+    match cmd
         .arg("-c")
         .arg(&expanded)
         .stdin(if input.is_some() {

@@ -2,10 +2,12 @@
 //! number of clients (TUI, GUI) can be open without hooks running twice.
 //!
 //! It serves [`ghrw_proto`] messages, one JSON object per line, on a Unix
-//! socket at [`socket_path`]. See `launchd_plist` for running it at login on
-//! macOS.
+//! socket at [`socket_path`]. See `launchd_plist` (macOS) and [`service`]
+//! (Linux) for running it at login.
 
 pub mod env;
+#[cfg(unix)]
+pub mod service;
 
 use chrono::{NaiveDate, Utc};
 use ghrw_core::action;

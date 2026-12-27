@@ -38,6 +38,24 @@ jobs:
       - name: Clippy
         run: cargo clippy --locked --all-targets -- -D warnings
 
+  linux-service:
+    name: systemd user service (Linux)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v6
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      - name: Build
+        run: cargo build --locked --bin gh-review-watcher
+      - name: Install, crash, update and uninstall the service
+        run: |
+          sudo loginctl enable-linger "$USER"
+          export XDG_RUNTIME_DIR="/run/user/$(id -u)"
+          for _ in $(seq 50); do [ -S "$XDG_RUNTIME_DIR/bus" ] && break; sleep 0.2; done
+          target/debug/gh-review-watcher service print > "$RUNNER_TEMP/gh-review-watcher.service"
+          systemd-analyze --user verify "$RUNNER_TEMP/gh-review-watcher.service"
+          .github/scripts/linux-service-test.sh target/debug/gh-review-watcher
+
   fmt:
     name: Rustfmt
     runs-on: ubuntu-latest
@@ -84,7 +102,7 @@ jobs:
     steps:
       - uses: actions/checkout@v6
       - name: shellcheck
-        run: shellcheck -S warning examples/scripts/*.sh gui/macos/scripts/*.sh
+        run: shellcheck -S warning .github/scripts/*.sh examples/scripts/*.sh gui/macos/scripts/*.sh
 
   macos-gui:
     name: macOS menu bar app (Swift)
