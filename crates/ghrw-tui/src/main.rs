@@ -10,7 +10,7 @@ use crossterm::{
     ExecutableCommand,
 };
 use ghrw_core::store::{self, AutoAction, Store};
-use ghrw_core::{action, config};
+use ghrw_core::{action, config, platform};
 use ratatui::prelude::CrosstermBackend;
 use ratatui::Terminal;
 use std::io::stdout;
@@ -60,7 +60,27 @@ const USAGE: &str = "usage:
   gh-review-watcher daemon           poll and run hooks; serve TUI/GUI clients
   gh-review-watcher daemon --print-launchd-plist
                                      print a launchd agent that runs the daemon at login
+  gh-review-watcher open <url>       open a web page in the browser (macOS and Linux)
+  gh-review-watcher copy <text>      put text on the clipboard (macOS and Linux)
   gh-review-watcher record-action ...  record an automatic action (see --help)";
+
+/// `open <url>` / `copy <text>`, for the config's commands.
+fn desktop_command(name: &str, args: &[String]) -> Result<(), String> {
+    match (name, args) {
+        ("open", [url]) => platform::open_url(url),
+        ("copy", [text]) => platform::copy_text(text),
+        _ => Err(format!("{name} takes one argument\n\n{USAGE}")),
+    }
+}
+
+/// The browser's launcher can take a while; the TUI must not wait for it.
+fn open_in_background(url: String) {
+    std::thread::spawn(move || {
+        if let Err(e) = platform::open_url(&url) {
+            ghrw_core::log::log(&e);
+        }
+    });
+}
 
 async fn run_daemon(args: &[String]) -> Result<(), Box<dyn std::error::Error>> {
     match args.first().map(String::as_str) {
@@ -109,6 +129,14 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         return Ok(());
     }
 
+    if let Some(name @ ("open" | "copy")) = args.get(1).map(String::as_str) {
+        if let Err(e) = desktop_command(name, &args[2..]) {
+            eprintln!("{e}");
+            std::process::exit(1);
+        }
+        return Ok(());
+    }
+
     if args.get(1).map(String::as_str) == Some("daemon") {
         return run_daemon(&args[2..]).await;
     }
@@ -118,6 +146,8 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         std::process::exit(2);
     }
 
+    // Commands the TUI runs itself may call this binary.
+    ghrw_daemon::env::append_own_dir();
     let cfg = config::load_config();
 
     // Use the daemon when one is running; otherwise poll in this process.
@@ -201,7 +231,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
                                     action::run_command(&on_select.command, pr);
                                 } else {
                                     // Default: open URL
-                                    action::run_command("open {url}", pr);
+                                    open_in_background(pr.url.clone());
                                 }
                             }
                         }

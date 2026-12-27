@@ -332,7 +332,7 @@ mod tests {
                 "auto-merge",
                 "gh pr",
                 "gh api",
-                "pbcopy",
+                "gh-review-watcher copy",
             ];
             assert!(known.iter().any(|k| a.command.contains(k)), "{}", a.command);
         }

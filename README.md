@@ -62,7 +62,7 @@ command = """zellij action new-pane --floating --name "Review: {repo}#{number}" 
 
 # Enter押下時: ブラウザでPRを開く
 [on_select]
-command = "open {url}"
+command = "gh-review-watcher open {url}"
 
 # 手動アクション: `a` でメニューを開き、選択中PRに対して実行
 [[actions]]
@@ -75,7 +75,7 @@ command = "gh pr review {number} -R {repo} --approve"
 
 [[actions]]
 name = "Copy URL"
-command = "printf %s {url} | pbcopy"
+command = "gh-review-watcher copy {url}"
 ```
 
 ### 状態
@@ -252,7 +252,7 @@ launchctl bootstrap gui/$(id -u) ~/Library/LaunchAgents/io.github.edv4h.gh-revie
 launchctl bootout gui/$(id -u)/io.github.edv4h.gh-review-watcher
 ```
 
-plist には今の `PATH` を書き込むので、`gh` や `claude` が見える端末で実行してください。launchd から起動したときの標準出力・標準エラーは `~/.local/state/gh-review-watcher/daemon.out.log` と `daemon.err.log` に、動作のログはこれまでどおり `/tmp/gh-review-watcher.log` に出ます。
+plist には今の `PATH` を書き込むので、`gh` や `claude` が見える端末で実行してください。launchd から起動したときの標準出力・標準エラーは `~/.local/state/gh-review-watcher/daemon.out.log` と `daemon.err.log` に、動作のログはこれまでどおり `/tmp/gh-review-watcher.log` に出ます（Linux では `~/.local/state/gh-review-watcher/gh-review-watcher.log`）。
 
 ### メニューバーアプリ（macOS）
 
@@ -288,6 +288,17 @@ cargo が mise 管理なら `mise exec rust@stable -- gui/macos/scripts/bundle.s
 - ログは `/tmp/gh-review-watcher.log`（動作）と `/tmp/gh-review-watcher-daemon.err.log`（launchd の標準エラー）です。
 
 通知と「ログイン時に起動」は .app から起動したときだけ使えます（`swift run --package-path gui/macos` でも動きますが、この 2 つは無効です）。署名はこの Mac 用のアドホック署名なので、ほかの Mac に配るものではありません。
+
+### ブラウザで開く・コピーする
+
+設定のコマンドでは `gh-review-watcher open <url>` と `gh-review-watcher copy <文字>` が使えます。OS ごとの違いを吸収するので、同じ `config.toml` を macOS と Linux の両方で使えます。
+
+| | macOS | Linux |
+|---|---|---|
+| `open` | `open` | `xdg-open`、だめならデスクトップの portal（画面の環境変数が無い daemon からは portal） |
+| `copy` | `pbcopy` | `wl-copy`、`xclip`、`xsel`、KDE の Klipper のうち使えるもの |
+
+`open` が開くのは `http://` と `https://` だけです。フックやボタンのコマンドからは、`gh-review-watcher` が PATH に無くても呼べます。これまでの `open {url}` や `pbcopy` も macOS ではそのまま動きます。
 
 ### テンプレート変数
 

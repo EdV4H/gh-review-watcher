@@ -85,7 +85,7 @@ command = "submit-review '{repo}' '{number}' inline >> /tmp/gh-review-watcher-au
 
 # ブラウザでPRを開く
 [on_select]
-command = "open {url}"
+command = "gh-review-watcher open {url}"
 
 # --- actions: `a` で開くメニューから選択実行（選択中PRに対して） ---
 # 複数定義でき、TUI で `a` → j/k で選び Enter で実行、Esc で閉じる。
@@ -168,4 +168,4 @@ command = "auto-review '{repo}' '{number}' '{policy}' '{rule}' >> /tmp/gh-review
 
 [[actions]]
 name = "Copy URL"
-command = "printf %s {url} | pbcopy"
+command = "gh-review-watcher copy {url}"

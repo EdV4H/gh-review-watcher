@@ -4,6 +4,21 @@
 版の付け方は [Semantic Versioning](https://semver.org/lang/ja/) に沿います。
 `vX.Y.Z` のタグを打つと、その版の節がリリースノートになります（`.github/workflows/release.yml`）。
 
+## [Unreleased]
+
+### 追加
+
+- `gh-review-watcher open <url>` と `gh-review-watcher copy <文字>`。設定例の `open` と `pbcopy` をこれに置き換え、同じ `config.toml` を macOS と Linux で使えるようにした（これまでの書き方も macOS ではそのまま動く）
+
+### 変更
+
+- Linux では、動作のログを `/tmp` ではなく `~/.local/state/gh-review-watcher/gh-review-watcher.log` に書く
+- 足りない道具（`gh`、`jq`）の案内を OS に合わせる
+
+### 修正
+
+- Linux の TUI で、`[on_select]` が無いときに `Enter` でブラウザが開かなかった
+
 ## [0.1.4] - 2026-12-25
 
 ### 追加

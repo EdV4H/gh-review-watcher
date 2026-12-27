@@ -58,13 +58,21 @@ pub fn parse_marked(output: &str) -> Option<String> {
     })
 }
 
+fn default_shell() -> &'static str {
+    if cfg!(target_os = "macos") {
+        "/bin/zsh"
+    } else {
+        "/bin/bash"
+    }
+}
+
 /// Ask the login shell (interactive, so `.zshrc` and tools like mise run)
 /// for its `PATH`. Gives up after 10 seconds.
 fn login_shell_path() -> Option<String> {
     let shell = std::env::var("SHELL")
         .ok()
         .filter(|s| !s.is_empty())
-        .unwrap_or_else(|| "/bin/zsh".to_string());
+        .unwrap_or_else(|| default_shell().to_string());
     // fish keeps PATH as a list; "$PATH" would join it with spaces.
     let path = if shell.ends_with("fish") {
         "(string join : $PATH)"
@@ -112,6 +120,26 @@ pub fn in_app_bundle() -> bool {
         .is_some()
 }
 
+/// Where this binary is.
+fn own_dir() -> Option<PathBuf> {
+    Some(std::env::current_exe().ok()?.parent()?.to_path_buf())
+}
+
+/// `path` with `dir` as the last resort.
+fn with_last(path: &str, dir: &Path) -> String {
+    join_path(&[], &format!("{path}:{}", dir.display()))
+}
+
+/// Let commands find `gh-review-watcher` (`open`, `copy`, `record-action`)
+/// even when it was started by its full path. Whatever `PATH` already has
+/// wins. Call before anything else starts threads.
+pub fn append_own_dir() {
+    if let Some(dir) = own_dir() {
+        let path = std::env::var("PATH").unwrap_or_default();
+        std::env::set_var("PATH", with_last(&path, &dir));
+    }
+}
+
 /// Set `PATH` for the daemon and the hooks it runs (see the module docs).
 /// Call before anything else starts threads.
 pub fn prepare_path() {
@@ -119,7 +147,7 @@ pub fn prepare_path() {
     if std::env::var("GHRW_LOGIN_PATH").as_deref() == Ok("1") {
         match login_shell_path() {
             Some(p) => path = join_path(&[], &format!("{p}:{path}")),
-            None => log("PATH: could not read the login shell's PATH; keeping launchd's"),
+            None => log("PATH: could not read the login shell's PATH; keeping the current one"),
         }
     }
     if let Some(front) = std::env::current_exe()
@@ -128,6 +156,9 @@ pub fn prepare_path() {
         .and_then(bundle_dirs)
     {
         path = join_path(&front, &path);
+    }
+    if let Some(dir) = own_dir() {
+        path = with_last(&path, &dir);
     }
     log(&format!("PATH for hooks: {path}"));
     std::env::set_var("PATH", path);
@@ -166,6 +197,9 @@ mod tests {
             "/a:/b:/usr/bin:/bin"
         );
         assert_eq!(join_path(&[], ""), "");
+        let dir = Path::new("/opt/ghrw");
+        assert_eq!(with_last("/usr/bin:/bin", dir), "/usr/bin:/bin:/opt/ghrw");
+        assert_eq!(with_last("/opt/ghrw:/bin", dir), "/opt/ghrw:/bin");
     }
 
     #[test]
