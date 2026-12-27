@@ -1,7 +1,9 @@
 //! The window (iced) and the tray icon (ksni).
 
 mod app;
+mod autostart;
 mod control;
+mod inline;
 mod link;
 mod service;
 mod summary;

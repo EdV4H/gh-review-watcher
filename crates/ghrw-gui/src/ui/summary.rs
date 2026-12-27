@@ -10,6 +10,7 @@ use crate::detail::{
     self, location, permalink, rule_targets, running_text, summary_is_stale, target_label,
     Commands, Tone, RULE_POLICIES, RULE_REVIEW_DAYS,
 };
+use crate::draft::can_inline;
 use ghrw_core::rules::Policy;
 use ghrw_proto::{About, Finding, Pr, RuleTarget, Verdict};
 use iced::widget::{
@@ -42,21 +43,21 @@ pub fn view<'a>(app: &'a App, detail: &'a Detail, pr: &'a Pr) -> El<'a> {
         .width(Fill)
         .height(Fill);
     column![top, title, body]
-        .push(summary_is_stale(pr).then(|| {
-            note(
-                "まとめの後に push されました。まとめを作り直してください。",
-                orange,
-            )
-        }))
+        .push(stale(pr))
         .push(rules(detail, pr))
-        .push(commands(pr))
+        .push(commands(pr, can_inline(pr, app.board.has_submit_review)))
         .spacing(8)
         .height(Fill)
         .into()
 }
 
+pub(super) fn stale<'a>(pr: &Pr) -> Option<El<'a>> {
+    let s = "まとめの後に push されました。まとめを作り直してください。";
+    summary_is_stale(pr).then(|| note(s, orange).into())
+}
+
 /// Text that acts like a link.
-fn link<'a>(label: impl text::IntoFragment<'a>, message: Message) -> El<'a> {
+pub(super) fn link<'a>(label: impl text::IntoFragment<'a>, message: Message) -> El<'a> {
     button(text(label).size(SMALL))
         .padding([2, 0])
         .style(|t: &Theme, status| button::Style {
@@ -402,30 +403,42 @@ fn rules<'a>(detail: &'a Detail, pr: &'a Pr) -> Option<El<'a>> {
     Some(line.into())
 }
 
+const INLINE: &str = "指摘を選んでインラインコメントで送る…";
+
 /// Everything that can be done with the PR: the button does the likely
 /// thing, the menu has the rest.
-fn commands(pr: &Pr) -> El<'_> {
+fn commands(pr: &Pr, inline: bool) -> El<'_> {
     if let Some(running) = running_text(pr) {
         return boxed(text(running).size(NORMAL).width(Fill).center(), blue, false);
     }
-    let Some(c) = Commands::of(pr) else {
+    let own = Commands::of(pr);
+    let Some(mut c) = own.or_else(|| inline.then(Commands::default)) else {
         return note(
             "この PR に出せる操作はありません（[[actions]] の when を確認してください）。",
             grey,
         )
         .into();
     };
+    if inline {
+        c.others.push(INLINE.to_string());
+    }
     let menu = (!c.others.is_empty()).then(|| {
         let title = if c.primary.is_some() {
             "ほかの操作"
         } else {
             "操作を選ぶ"
         };
-        pick_list(c.others, None::<String>, Message::Run)
-            .placeholder(title)
-            .text_size(NORMAL)
-            .padding([7, 10])
-            .style(menu_style)
+        pick_list(c.others, None::<String>, |name| {
+            if name == INLINE {
+                Message::Inline
+            } else {
+                Message::Run(name)
+            }
+        })
+        .placeholder(title)
+        .text_size(NORMAL)
+        .padding([7, 10])
+        .style(menu_style)
     });
     let primary = c.primary.map(|name| {
         let label = if c.recommended {

@@ -91,7 +91,10 @@ pub(super) fn small_button<'a>(
 
 pub fn view(app: &App, _window: window::Id) -> El<'_> {
     let page = match app.detail_pr() {
-        Some((detail, pr)) => super::summary::view(app, detail, pr),
+        Some((detail, pr)) => match app.editing() {
+            Some(editing) => super::inline::view(pr, editing),
+            None => super::summary::view(app, detail, pr),
+        },
         None => column![tabs(app), filters(app), narrow_bar(app), list(app)]
             .spacing(8)
             .height(Fill)
