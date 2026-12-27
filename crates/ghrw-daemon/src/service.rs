@@ -113,6 +113,34 @@ fn systemctl_word(verb: &str) -> String {
         .unwrap_or_else(|| "unknown".to_string())
 }
 
+/// Whether the service is there and running, for clients that offer controls.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum State {
+    /// No systemd user session here.
+    Unavailable,
+    NotInstalled,
+    Stopped,
+    Running,
+}
+
+/// Asks systemctl, so this takes a moment.
+pub fn state() -> State {
+    state_of(&systemctl_word("is-active"), || {
+        systemctl_word("is-enabled")
+    })
+}
+
+fn state_of(active: &str, enabled: impl Fn() -> String) -> State {
+    match active {
+        "active" | "activating" | "reloading" => State::Running,
+        "unknown" => State::Unavailable,
+        _ => match enabled().as_str() {
+            "not-found" | "unknown" => State::NotInstalled,
+            _ => State::Stopped,
+        },
+    }
+}
+
 /// What a daemon on the socket says about itself.
 #[derive(Debug, Default, PartialEq)]
 struct Answer {
@@ -324,6 +352,19 @@ pub fn run(args: &[String]) -> Result<(), String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn state_reads_both_answers() {
+        let state = |active, enabled: &str| state_of(active, || enabled.to_string());
+        assert_eq!(state("active", "enabled"), State::Running);
+        assert_eq!(state("inactive", "enabled"), State::Stopped);
+        assert_eq!(state("failed", "disabled"), State::Stopped);
+        // systemctl calls a unit it does not know inactive.
+        assert_eq!(state("inactive", "not-found"), State::NotInstalled);
+        assert_eq!(state("inactive", "unknown"), State::NotInstalled);
+        // No systemctl, or no user session.
+        assert_eq!(state("unknown", "unknown"), State::Unavailable);
+    }
 
     #[test]
     fn unit_runs_the_daemon_with_the_users_path() {

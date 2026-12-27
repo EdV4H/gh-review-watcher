@@ -20,6 +20,9 @@
           version = "0.1.4";
           src = ./.;
           cargoLock.lockFile = ./Cargo.lock;
+          # 画面アプリ (ghrw-gui) は実行時に wayland などを探すので、まだ含めない
+          cargoBuildFlags = ["--workspace" "--exclude" "ghrw-gui"];
+          cargoTestFlags = ["--workspace" "--exclude" "ghrw-gui"];
           # nix の macOS SDK には libsqlite3 が無いので、 リンク先を明示的に渡す
           # (無いと darwin で `ld: library not found for -lsqlite3` になる)
           buildInputs = [pkgs.sqlite];

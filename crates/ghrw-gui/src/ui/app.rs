@@ -1,0 +1,871 @@
+//! The state of the window and what changes it. Drawing is in `view`.
+
+use super::control::{self, Request};
+use super::link::{self, Target};
+use super::service;
+use super::tray::{self, APP_ID};
+use crate::board::{parse_time, Board, Narrow, Shown, Tab, TimeFilter};
+use crate::health::{Command, Facts, Link, Service, State};
+use chrono::{DateTime, Utc};
+use ghrw_core::platform;
+use ghrw_proto::{ClientMsg, Pr, ServerMsg, PROTOCOL_VERSION};
+use iced::keyboard::{key::Named, Key, Modifiers};
+use iced::widget::{operation, selector};
+use iced::{window, Size, Subscription, Task};
+use std::path::PathBuf;
+use std::time::{Duration, Instant};
+use tokio::sync::mpsc::UnboundedSender;
+
+pub const LIST: &str = "list";
+pub const SEARCH: &str = "search";
+
+/// The id of the `i`th row's container.
+pub fn row_id(i: usize) -> iced::widget::Id {
+    format!("row-{i}").into()
+}
+
+/// Sleep shows as a gap between ticks.
+const TICK: Duration = Duration::from_secs(30);
+const TRAY_GRACE: Duration = Duration::from_secs(20);
+
+#[derive(Debug, Clone)]
+pub enum Message {
+    Link(link::Event),
+    Tray(tray::Event),
+    Request(Request),
+    /// The panel had its time to show the icon.
+    TrayDue,
+    Service(Service),
+    Tick,
+
+    WindowOpened(window::Id),
+    WindowClosed(window::Id),
+    WindowResized(Size),
+    Focus(bool),
+
+    Key(Key, Modifiers),
+    /// Esc in the search field.
+    SearchEscaped,
+    Tab(Tab),
+    Filter(TimeFilter),
+    SummaryOnly(bool),
+    Search(String),
+    /// Enter in the search field.
+    SearchDone,
+    Author(Option<String>),
+    Repo(Option<String>),
+    ClearNarrow,
+    Click(usize),
+    /// Where the highlighted row and the list are, to bring it into view.
+    Reveal(Option<selector::Target>, Option<selector::Target>),
+    /// Nothing changed but what the widgets keep themselves.
+    Draw,
+
+    Refresh,
+    Reconnect,
+    Ask(Command),
+    Confirmed(Command),
+    Cancel,
+    CommandDone(Command, Result<(), String>),
+    OpenLog,
+    Opened(Result<(), String>),
+    Quit,
+}
+
+/// The one window, while it is open.
+#[derive(Debug, Clone, Copy)]
+struct Window {
+    id: window::Id,
+    focused: bool,
+    unfocused_at: Option<Instant>,
+}
+
+pub struct App {
+    socket: PathBuf,
+    attempt: u64,
+    requests: Option<UnboundedSender<ClientMsg>>,
+    window: Option<Window>,
+    size: Size,
+    tray: Option<UnboundedSender<tray::Status>>,
+    tray_shown: bool,
+    tray_status: tray::Status,
+    last_tick: DateTime<Utc>,
+
+    pub now: DateTime<Utc>,
+    pub board: Board,
+    pub shown: Shown,
+    pub selected: usize,
+    pub facts: Facts,
+    /// The daemon's protocol version, when it is another one.
+    pub other_version: Option<u32>,
+    pub poll_error: Option<String>,
+    /// The answer to the last request.
+    pub notice: Option<String>,
+    pub refreshing: bool,
+    /// Waiting for a yes, because something is running.
+    pub confirm: Option<Command>,
+}
+
+impl App {
+    fn new(socket: PathBuf) -> Self {
+        App {
+            socket,
+            attempt: 0,
+            requests: None,
+            window: None,
+            size: Size::new(760.0, 640.0),
+            tray: None,
+            tray_shown: false,
+            tray_status: tray::Status::default(),
+            last_tick: Utc::now(),
+            now: Utc::now(),
+            board: Board::default(),
+            shown: Shown::default(),
+            selected: 0,
+            facts: Facts::default(),
+            other_version: None,
+            poll_error: None,
+            notice: None,
+            refreshing: false,
+            confirm: None,
+        }
+    }
+
+    pub fn state(&self) -> State {
+        self.facts.state(self.now)
+    }
+
+    pub fn rows(&self) -> Vec<&Pr> {
+        self.board.rows(&self.shown, self.now)
+    }
+
+    fn row_count(&self) -> usize {
+        self.board.count(self.shown.tab, &self.shown, self.now)
+    }
+
+    fn update(&mut self, message: Message) -> Task<Message> {
+        self.now = Utc::now();
+        let task = self.handle(message);
+        self.facts.poll_failed = self.poll_error.is_some();
+        self.facts.polled_at = parse_time(&self.board.polled_at);
+        self.facts.interval = self.board.interval;
+        self.selected = self.selected.min(self.row_count().saturating_sub(1));
+        self.update_tray();
+        task
+    }
+
+    fn handle(&mut self, message: Message) -> Task<Message> {
+        match message {
+            Message::Link(event) => return self.linked(event),
+            Message::Tray(event) => return self.tray_event(event),
+            Message::Request(Request::Show) => return self.present(),
+            Message::Request(Request::Toggle) => return self.toggle(),
+            Message::Request(Request::Nothing) => {}
+            // Started for the tray, and there is none: do not stay unseen.
+            Message::TrayDue => {
+                if !self.tray_shown && self.window.is_none() {
+                    return self.present();
+                }
+            }
+            Message::Service(service) => self.facts.service = service,
+            Message::Tick => {
+                if (self.now - self.last_tick).num_seconds() > 3 * TICK.as_secs() as i64 {
+                    self.facts.woke_at = Some(self.now);
+                }
+                self.last_tick = self.now;
+                return ask_service();
+            }
+
+            Message::WindowOpened(id) => return window::gain_focus(id),
+            Message::WindowClosed(id) => {
+                if self.window.is_some_and(|w| w.id == id) {
+                    self.window = None;
+                    // Without the icon there would be no way back in.
+                    if !self.tray_shown {
+                        return self.quit();
+                    }
+                }
+            }
+            Message::WindowResized(size) => self.size = size,
+            Message::Focus(focused) => {
+                if let Some(w) = &mut self.window {
+                    w.focused = focused;
+                    w.unfocused_at = (!focused).then(Instant::now);
+                }
+            }
+
+            Message::Key(key, modifiers) => return self.key(key, modifiers),
+            Message::SearchEscaped => self.narrow(|n| n.text.clear()),
+            Message::Tab(tab) => {
+                self.shown.tab = tab;
+                return self.back_to_top();
+            }
+            Message::Filter(filter) => {
+                self.shown.filter = filter;
+                return self.back_to_top();
+            }
+            Message::SummaryOnly(on) => {
+                self.shown.summary_only = on;
+                return self.back_to_top();
+            }
+            Message::Search(text) => {
+                self.narrow(|n| n.text = text);
+                return to_top();
+            }
+            // Focusing something else gives j/k back to the list.
+            Message::SearchDone => return drawn(operation::focus(LIST)),
+            Message::Author(author) => self.narrow(|n| n.author = author),
+            Message::Repo(repo) => self.narrow(|n| n.repo = repo),
+            Message::ClearNarrow => self.narrow(|n| *n = Narrow::default()),
+            Message::Click(i) => {
+                self.selected = i;
+                return self.activate();
+            }
+            Message::Reveal(Some(row), Some(list)) => return scroll_into_view(&row, &list),
+            Message::Reveal(..) | Message::Draw => {}
+
+            Message::Refresh => {
+                self.refreshing = self.send(ClientMsg::Refresh);
+            }
+            Message::Reconnect => self.reconnect(),
+            Message::Ask(command) => {
+                let cuts_off = command != Command::Start && self.is_working();
+                if !cuts_off {
+                    return self.command(command, false);
+                }
+                self.confirm = Some(command);
+            }
+            Message::Confirmed(command) => return self.command(command, true),
+            Message::Cancel => self.confirm = None,
+            Message::CommandDone(command, result) => {
+                self.facts.busy = None;
+                self.notice = Some(match (result, command) {
+                    (Err(e), _) => e,
+                    (Ok(()), Command::Start) => "daemon を起動しました".to_string(),
+                    (Ok(()), Command::Restart) => "daemon を再起動しました".to_string(),
+                    (Ok(()), Command::Stop) => "daemon を止めました".to_string(),
+                });
+                self.reconnect();
+                return ask_service();
+            }
+            Message::OpenLog => {
+                let path = ghrw_core::log::log_path();
+                return background(move || {
+                    std::process::Command::new("xdg-open")
+                        .arg(&path)
+                        .spawn()
+                        .map(drop)
+                        .map_err(|e| format!("{} を開けませんでした: {e}", path.display()))
+                });
+            }
+            Message::Opened(result) => {
+                if let Err(e) = result {
+                    self.notice = Some(e);
+                }
+            }
+            Message::Quit => return self.quit(),
+        }
+        Task::none()
+    }
+
+    // --- The daemon ---
+
+    fn linked(&mut self, event: link::Event) -> Task<Message> {
+        match event {
+            link::Event::Up(tx) => self.requests = Some(tx),
+            link::Event::Down => {
+                self.requests = None;
+                self.refreshing = false;
+                if self.facts.link != Link::Incompatible {
+                    self.facts.link = Link::Down;
+                }
+                return ask_service();
+            }
+            link::Event::Msg(msg) => return self.received(*msg),
+        }
+        Task::none()
+    }
+
+    fn received(&mut self, msg: ServerMsg) -> Task<Message> {
+        match msg {
+            ServerMsg::Hello { version, .. } => {
+                // What the previous daemon said about its polls is over.
+                self.poll_error = None;
+                self.board.polled_at.clear();
+                self.facts.connected_at = Some(self.now);
+                self.other_version = (version != PROTOCOL_VERSION).then_some(version);
+                self.facts.link = if self.other_version.is_some() {
+                    self.requests = None;
+                    Link::Incompatible
+                } else {
+                    Link::Connected
+                };
+                return ask_service();
+            }
+            _ if self.other_version.is_some() => {}
+            ServerMsg::Snapshot {
+                prs,
+                warnings,
+                auto_actions,
+                polled_at,
+                has_on_select,
+                has_submit_review,
+                interval,
+                ..
+            } => {
+                self.board = Board {
+                    prs,
+                    warnings,
+                    auto_actions,
+                    polled_at,
+                    has_on_select,
+                    has_submit_review,
+                    interval,
+                };
+                self.poll_error = None;
+                self.refreshing = false;
+            }
+            ServerMsg::PollError { message } => {
+                self.poll_error = Some(message);
+                self.refreshing = false;
+            }
+            ServerMsg::Ack { ok, message } => {
+                if ok {
+                    // The spinner and the list tell about a refresh.
+                    self.notice = (message != "refreshing").then_some(message);
+                } else {
+                    self.notice = Some(format!("失敗: {message}"));
+                    self.refreshing = false;
+                }
+            }
+            // The daemon shows the notifications.
+            ServerMsg::Event { .. } => {}
+        }
+        Task::none()
+    }
+
+    /// False when there is no daemon to send it to.
+    fn send(&mut self, msg: ClientMsg) -> bool {
+        let sent = self.requests.as_ref().is_some_and(|r| r.send(msg).is_ok());
+        if !sent {
+            self.notice = Some("daemon につながっていません".to_string());
+        }
+        sent
+    }
+
+    fn reconnect(&mut self) {
+        self.attempt += 1;
+        self.requests = None;
+        self.other_version = None;
+        self.facts.link = Link::Connecting;
+    }
+
+    /// Something would be cut off by stopping the daemon.
+    fn is_working(&self) -> bool {
+        self.board.prs.iter().any(|pr| {
+            !pr.running.is_empty() || pr.verdict.as_ref().is_some_and(|v| v.state == "reviewing")
+        })
+    }
+
+    fn command(&mut self, command: Command, force: bool) -> Task<Message> {
+        self.confirm = None;
+        if self.facts.busy.is_some() {
+            return Task::none();
+        }
+        self.facts.busy = Some(command);
+        self.notice = None;
+        Task::perform(
+            service::run(command, self.facts.service, force),
+            move |result| Message::CommandDone(command, result),
+        )
+    }
+
+    // --- The window and the tray ---
+
+    /// Ending takes a second; a start in that time must not find this one.
+    fn quit(&self) -> Task<Message> {
+        let _ = std::fs::remove_file(self.socket.with_file_name("gui.sock"));
+        iced::exit()
+    }
+
+    /// Bring the window to the front. Wayland does not let a program raise
+    /// its window by itself, but a new one opens in front.
+    fn present(&mut self) -> Task<Message> {
+        let close = match self.window.take() {
+            Some(w) if w.focused => {
+                self.window = Some(w);
+                return Task::none();
+            }
+            Some(w) => window::close(w.id),
+            None => Task::none(),
+        };
+        let (id, open) = window::open(window::Settings {
+            size: self.size,
+            min_size: Some(Size::new(480.0, 320.0)),
+            platform_specific: window::settings::PlatformSpecific {
+                application_id: APP_ID.to_string(),
+                ..Default::default()
+            },
+            ..window::Settings::default()
+        });
+        self.window = Some(Window {
+            id,
+            focused: true,
+            unfocused_at: None,
+        });
+        close.chain(open.map(Message::WindowOpened))
+    }
+
+    /// Close the window if it is in front, else bring it there.
+    fn toggle(&mut self) -> Task<Message> {
+        let Some(w) = self.window else {
+            return self.present();
+        };
+        // Clicking the panel may take the focus just before the click counts.
+        let in_front = w.focused
+            || w.unfocused_at
+                .is_some_and(|t| t.elapsed() < Duration::from_millis(400));
+        if in_front {
+            window::close(w.id)
+        } else {
+            self.present()
+        }
+    }
+
+    fn tray_event(&mut self, event: tray::Event) -> Task<Message> {
+        match event {
+            tray::Event::Ready(tx) => {
+                let _ = tx.send(self.tray_status.clone());
+                self.tray = Some(tx);
+                self.tray_shown = true;
+            }
+            tray::Event::Shown(shown) => {
+                self.tray_shown = shown;
+                if !shown && self.window.is_none() {
+                    // At login the panel may only be late.
+                    return Task::perform(tokio::time::sleep(TRAY_GRACE), |()| Message::TrayDue);
+                }
+            }
+            tray::Event::Clicked => return self.toggle(),
+            tray::Event::Refresh => return self.handle(Message::Refresh),
+            tray::Event::Quit => return self.quit(),
+        }
+        Task::none()
+    }
+
+    fn update_tray(&mut self) {
+        let state = self.state();
+        let status = tray::Status {
+            count: self.board.needs_me(),
+            problem: match state {
+                // Nothing to worry about before the first answer.
+                State::Connected | State::Connecting => None,
+                _ => Some(state.label().to_string()),
+            },
+        };
+        if status != self.tray_status {
+            if let Some(tray) = &self.tray {
+                let _ = tray.send(status.clone());
+            }
+            self.tray_status = status;
+        }
+    }
+
+    // --- The list ---
+
+    fn narrow(&mut self, change: impl FnOnce(&mut Narrow)) {
+        change(&mut self.shown.narrow);
+        self.selected = 0;
+    }
+
+    fn back_to_top(&mut self) -> Task<Message> {
+        self.selected = 0;
+        to_top()
+    }
+
+    /// The same keys as the TUI and the macOS app.
+    fn key(&mut self, key: Key, modifiers: Modifiers) -> Task<Message> {
+        if modifiers.control() || modifiers.alt() || modifiers.logo() {
+            return Task::none();
+        }
+        match key.as_ref() {
+            Key::Character("j") | Key::Named(Named::ArrowDown) => self.move_selection(1),
+            Key::Character("k") | Key::Named(Named::ArrowUp) => self.move_selection(-1),
+            Key::Named(Named::Enter) | Key::Character("o") => self.activate(),
+            Key::Character("1") => self.handle(Message::Tab(Tab::Today)),
+            Key::Character("2") => self.handle(Message::Tab(Tab::Review)),
+            Key::Character("3") => self.handle(Message::Tab(Tab::Mine)),
+            Key::Character("4") => self.handle(Message::Tab(Tab::Auto)),
+            Key::Named(Named::Tab) => self.handle(Message::Filter(self.shown.filter.next())),
+            Key::Character("s") => self.handle(Message::SummaryOnly(!self.shown.summary_only)),
+            Key::Character("r") => self.handle(Message::Refresh),
+            Key::Character("/") => drawn(operation::focus(SEARCH)),
+            Key::Named(Named::Escape) if self.confirm.is_some() => self.handle(Message::Cancel),
+            Key::Named(Named::Escape) => self.handle(Message::ClearNarrow),
+            _ => Task::none(),
+        }
+    }
+
+    fn move_selection(&mut self, by: isize) -> Task<Message> {
+        let last = self.row_count().saturating_sub(1);
+        self.selected = self.selected.saturating_add_signed(by).min(last);
+        selector::find(selector::id(row_id(self.selected))).then(|row| {
+            selector::find(selector::id(LIST)).map(move |list| Message::Reveal(row.clone(), list))
+        })
+    }
+
+    /// Enter or a click: `[on_select]` when the daemon has one, else open
+    /// the PR in the browser.
+    fn activate(&mut self) -> Task<Message> {
+        if self.shown.tab == Tab::Auto {
+            let rows = self.board.auto_rows(&self.shown.narrow);
+            let Some(a) = rows.get(self.selected) else {
+                return Task::none();
+            };
+            return open(format!("https://github.com/{}/pull/{}", a.repo, a.number));
+        }
+        let Some((repo, number, url)) = self
+            .rows()
+            .get(self.selected)
+            .map(|pr| (pr.repo.clone(), pr.number, pr.url.clone()))
+        else {
+            return Task::none();
+        };
+        if self.board.has_on_select {
+            self.send(ClientMsg::Select { repo, number });
+            return Task::none();
+        }
+        open(url)
+    }
+}
+
+/// iced draws after a message, but not after an operation on a widget.
+fn drawn(operation: Task<Message>) -> Task<Message> {
+    operation.chain(Task::done(Message::Draw))
+}
+
+fn to_top() -> Task<Message> {
+    drawn(operation::snap_to(LIST, operation::RelativeOffset::START))
+}
+
+/// How far to scroll so that `row` is wholly visible, if it is not.
+fn scroll_offset(row: (f32, f32), view: (f32, f32)) -> Option<f32> {
+    let (top, height) = row;
+    let (scrolled, view_height) = view;
+    if top < scrolled {
+        Some(top)
+    } else if top + height > scrolled + view_height {
+        Some(top + height - view_height)
+    } else {
+        None
+    }
+}
+
+fn scroll_into_view(row: &selector::Target, list: &selector::Target) -> Task<Message> {
+    let selector::Target::Scrollable {
+        bounds,
+        translation,
+        ..
+    } = list
+    else {
+        return Task::none();
+    };
+    let r = row.bounds();
+    match scroll_offset((r.y - bounds.y, r.height), (translation.y, bounds.height)) {
+        Some(y) => drawn(operation::scroll_to(
+            LIST,
+            operation::AbsoluteOffset {
+                x: None,
+                y: Some(y),
+            },
+        )),
+        None => Task::none(),
+    }
+}
+
+fn ask_service() -> Task<Message> {
+    Task::perform(service::query(), Message::Service)
+}
+
+/// The browser's launcher can take a while.
+fn background(f: impl FnOnce() -> Result<(), String> + Send + 'static) -> Task<Message> {
+    Task::perform(
+        async move {
+            tokio::task::spawn_blocking(f)
+                .await
+                .unwrap_or_else(|e| Err(e.to_string()))
+        },
+        Message::Opened,
+    )
+}
+
+fn open(url: String) -> Task<Message> {
+    background(move || platform::open_url(&url))
+}
+
+fn on_event(
+    event: iced::Event,
+    status: iced::event::Status,
+    _window: window::Id,
+) -> Option<Message> {
+    use iced::keyboard::Event::KeyPressed;
+    let captured = status == iced::event::Status::Captured;
+    match event {
+        iced::Event::Keyboard(KeyPressed { key, modifiers, .. }) => match key {
+            Key::Named(Named::Escape) if captured => Some(Message::SearchEscaped),
+            // Typed into the search field.
+            _ if captured => None,
+            key => Some(Message::Key(key, modifiers)),
+        },
+        iced::Event::Window(window::Event::Focused) => Some(Message::Focus(true)),
+        iced::Event::Window(window::Event::Unfocused) => Some(Message::Focus(false)),
+        iced::Event::Window(window::Event::Resized(size)) => Some(Message::WindowResized(size)),
+        _ => None,
+    }
+}
+
+fn subscription(app: &App) -> Subscription<Message> {
+    let target = Target {
+        path: app.socket.clone(),
+        attempt: app.attempt,
+    };
+    Subscription::batch([
+        Subscription::run_with(target, link::connect).map(Message::Link),
+        Subscription::run(tray::run).map(Message::Tray),
+        Subscription::run(control::requests).map(Message::Request),
+        iced::time::every(TICK).map(|_| Message::Tick),
+        window::close_events().map(Message::WindowClosed),
+        iced::event::listen_with(on_event),
+    ])
+}
+
+/// Until the user quits.
+pub fn run(socket: PathBuf, show: bool) -> iced::Result {
+    let boot = move || {
+        let mut app = App::new(socket.clone());
+        let open = if show { app.present() } else { Task::none() };
+        (app, Task::batch([open, ask_service()]))
+    };
+    iced::daemon(boot, App::update, super::view::view)
+        .title(|app: &App, _| match app.board.needs_me() {
+            0 => "gh-review-watcher".to_string(),
+            n => format!("({n}) gh-review-watcher"),
+        })
+        .subscription(subscription)
+        .default_font(iced::Font::with_name("Noto Sans CJK JP"))
+        .run()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use tokio::sync::mpsc::{unbounded_channel, UnboundedReceiver};
+
+    fn pr(number: u64, kind: &str) -> Pr {
+        Pr {
+            repo: "acme/web".into(),
+            number,
+            title: format!("PR {number}"),
+            author: if number.is_multiple_of(2) {
+                "alice"
+            } else {
+                "bob"
+            }
+            .into(),
+            kind: kind.into(),
+            status: Some("new".into()),
+            needs_me: kind == "review",
+            updated_at: format!("2026-12-20T00:00:{:02}Z", 59 - number),
+            ..Pr::default()
+        }
+    }
+
+    fn snapshot(prs: Vec<Pr>, has_on_select: bool) -> ServerMsg {
+        ServerMsg::Snapshot {
+            prs,
+            warnings: vec![],
+            auto_actions: vec![],
+            polled_at: Utc::now().to_rfc3339(),
+            actions: vec![],
+            has_on_select,
+            has_submit_review: false,
+            interval: 120,
+        }
+    }
+
+    fn receive(app: &mut App, msg: ServerMsg) {
+        let _ = app.update(Message::Link(link::Event::Msg(Box::new(msg))));
+    }
+
+    /// Connected, with three review requests and one own PR.
+    fn connected() -> (App, UnboundedReceiver<ClientMsg>) {
+        let mut app = App::new("/nowhere".into());
+        let (tx, rx) = unbounded_channel();
+        let _ = app.update(Message::Link(link::Event::Up(tx)));
+        receive(
+            &mut app,
+            ServerMsg::Hello {
+                version: PROTOCOL_VERSION,
+                pid: 1,
+            },
+        );
+        let prs = vec![
+            pr(1, "review"),
+            pr(2, "review"),
+            pr(3, "review"),
+            pr(4, "mine"),
+        ];
+        receive(&mut app, snapshot(prs, true));
+        (app, rx)
+    }
+
+    fn press(app: &mut App, key: &str) {
+        let key = match key {
+            "Enter" => Key::Named(Named::Enter),
+            "Escape" => Key::Named(Named::Escape),
+            "Tab" => Key::Named(Named::Tab),
+            c => Key::Character(c.into()),
+        };
+        let _ = app.update(Message::Key(key, Modifiers::empty()));
+    }
+
+    #[test]
+    fn keys_move_and_select() {
+        let (mut app, mut sent) = connected();
+        press(&mut app, "k");
+        assert_eq!(app.selected, 0);
+        for _ in 0..5 {
+            press(&mut app, "j");
+        }
+        assert_eq!(app.selected, 2, "stops at the last row");
+        press(&mut app, "Enter");
+        assert_eq!(
+            sent.try_recv().unwrap(),
+            ClientMsg::Select {
+                repo: "acme/web".into(),
+                number: 3
+            }
+        );
+        press(&mut app, "3");
+        assert_eq!((app.shown.tab, app.selected), (Tab::Mine, 0));
+        press(&mut app, "Tab");
+        assert_eq!(app.shown.filter, TimeFilter::Day);
+        press(&mut app, "r");
+        assert_eq!(sent.try_recv().unwrap(), ClientMsg::Refresh);
+        assert!(app.refreshing);
+    }
+
+    #[test]
+    fn shortcuts_of_the_desktop_are_left_alone() {
+        let (mut app, _sent) = connected();
+        let _ = app.update(Message::Key(Key::Character("j".into()), Modifiers::CTRL));
+        assert_eq!(app.selected, 0);
+    }
+
+    #[test]
+    fn the_selection_stays_inside_a_shrinking_list() {
+        let (mut app, _sent) = connected();
+        press(&mut app, "j");
+        press(&mut app, "j");
+        receive(&mut app, snapshot(vec![pr(1, "review")], true));
+        assert_eq!(app.selected, 0);
+        receive(&mut app, snapshot(vec![], true));
+        assert_eq!(app.selected, 0);
+        press(&mut app, "Enter");
+    }
+
+    #[test]
+    fn narrowing_and_escape() {
+        let (mut app, _sent) = connected();
+        let _ = app.update(Message::Author(Some("alice".into())));
+        assert_eq!(app.rows().len(), 1);
+        let _ = app.update(Message::Search("nothing".into()));
+        assert_eq!(app.rows().len(), 0);
+        // In the field it drops the text, in the list everything.
+        let _ = app.update(Message::SearchEscaped);
+        assert_eq!(app.rows().len(), 1);
+        press(&mut app, "Escape");
+        assert_eq!(app.rows().len(), 3);
+    }
+
+    #[test]
+    fn the_tray_follows_the_board() {
+        let (mut app, _sent) = connected();
+        assert_eq!(app.tray_status.count, 3);
+        assert_eq!(app.tray_status.problem, None);
+        let _ = app.update(Message::Tab(Tab::Mine));
+        assert_eq!(app.tray_status.count, 3, "filters do not count");
+        let _ = app.update(Message::Link(link::Event::Down));
+        assert_eq!(app.tray_status.problem.as_deref(), Some("切断"));
+        assert_eq!(app.state(), State::Disconnected);
+    }
+
+    #[test]
+    fn another_protocol_version_is_not_used() {
+        let (mut app, _sent) = connected();
+        receive(
+            &mut app,
+            ServerMsg::Hello {
+                version: 99,
+                pid: 1,
+            },
+        );
+        receive(&mut app, snapshot(vec![], false));
+        assert_eq!(app.state(), State::Incompatible);
+        assert_eq!(app.board.prs.len(), 4, "its snapshot is ignored");
+        // The daemon hanging up does not hide the reason.
+        let _ = app.update(Message::Link(link::Event::Down));
+        assert_eq!(app.state(), State::Incompatible);
+        assert!(!app.send(ClientMsg::Refresh));
+        assert!(app.notice.is_some());
+    }
+
+    #[test]
+    fn stopping_asks_first_while_something_runs() {
+        let (mut app, _sent) = connected();
+        app.facts.service = Service::Running;
+        let mut busy = pr(1, "review");
+        busy.running = vec!["まとめを作る".into()];
+        receive(&mut app, snapshot(vec![busy], true));
+        let _ = app.update(Message::Ask(Command::Restart));
+        assert_eq!(app.confirm, Some(Command::Restart));
+        assert_eq!(app.facts.busy, None);
+        press(&mut app, "Escape");
+        assert_eq!(app.confirm, None);
+        let _ = app.update(Message::Confirmed(Command::Restart));
+        assert_eq!(app.state(), State::Restarting);
+        let _ = app.update(Message::CommandDone(Command::Restart, Err("だめ".into())));
+        assert_eq!(app.notice.as_deref(), Some("だめ"));
+        assert_eq!(app.facts.link, Link::Connecting);
+    }
+
+    #[test]
+    fn toggling_closes_only_a_window_in_front() {
+        let (mut app, _sent) = connected();
+        app.tray_shown = true;
+        let _ = app.update(Message::Request(Request::Toggle));
+        let first = app.window.unwrap().id;
+        let _ = app.update(Message::Request(Request::Show));
+        assert_eq!(app.window.unwrap().id, first, "already in front");
+
+        // Behind another window: a new one opens in front.
+        let w = app.window.as_mut().unwrap();
+        w.focused = false;
+        w.unfocused_at = Instant::now().checked_sub(Duration::from_secs(5));
+        let _ = app.update(Message::Request(Request::Toggle));
+        let second = app.window.unwrap().id;
+        assert_ne!(second, first);
+        // The old one closing is not the end of the new one.
+        let _ = app.update(Message::WindowClosed(first));
+        assert_eq!(app.window.unwrap().id, second);
+        let _ = app.update(Message::WindowClosed(second));
+        assert!(app.window.is_none());
+    }
+
+    #[test]
+    fn scrolling_only_when_the_row_is_cut() {
+        assert_eq!(scroll_offset((100.0, 50.0), (0.0, 300.0)), None);
+        assert_eq!(scroll_offset((280.0, 50.0), (0.0, 300.0)), Some(30.0));
+        assert_eq!(scroll_offset((100.0, 50.0), (120.0, 300.0)), Some(100.0));
+    }
+}

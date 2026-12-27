@@ -281,6 +281,17 @@ gh-review-watcher service uninstall   # 止めて登録を外す（設定と記�
 - 起動できないときは `journalctl --user -u gh-review-watcher` を見てください。
 - `<prefix>/bin` に置いたバイナリは、`<prefix>/share/gh-review-watcher/scripts` があればそのスクリプトを先に使い、`config.toml` が無ければ [examples/config.starter.toml](examples/config.starter.toml) の内容で動きます。
 
+### 画面アプリ（Linux）
+
+`gh-review-watcher-gui` は、daemon につなぐ Linux 用のウィンドウです。まだ配布ファイルには入っていないので、`cargo run --release -p ghrw-gui` で起動します。
+
+- メニューバーアプリと同じ 4 タブ、時間、「まとめあり」、検索（`/`）、作者とリポジトリの絞り込みがあります。並び順も同じです。
+- パネルのトレイに「今やること」の件数が出ます。クリックで一覧を開閉します。ウィンドウを閉じてもトレイに残り、トレイの無いデスクトップでは終了します。
+- 行のクリックか `Enter` で `[on_select]` を実行し、無ければブラウザで PR を開きます。`j` / `k`（↑↓）、`1`〜`4`、`Tab`、`s`、`r`、`Esc` も TUI と同じです。
+- 左下に daemon の状態が出ます。クリックすると「再接続」「起動」「再起動」「停止」「ログを開く」が選べます。起動と停止には `gh-review-watcher service` を使います。
+- `gh-review-watcher-gui --toggle` で一覧を開閉できます。デスクトップのショートカットに割り当てて使います。`--tray` はトレイだけで起動します。
+- 通知は daemon が出します（上の「デスクトップの通知（Linux）」）。
+
 ### メニューバーアプリ（macOS）
 
 `gui/macos` に、daemon につなぐ SwiftUI のメニューバーアプリがあります（macOS 13 以降）。daemon が動いていることが前提です。
