@@ -1,0 +1,48 @@
+name: Diag (temporary)
+on: pull_request
+permissions:
+  contents: read
+env:
+  CARGO_TERM_COLOR: always
+  RUSTFLAGS: -D warnings
+jobs:
+  # The same id as in ci.yml, so rust-cache restores the same cache.
+  linux-package:
+    name: Diag cached on 24.04
+    runs-on: ubuntu-24.04
+    steps: &steps
+      - uses: actions/checkout@v6
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: x86_64-unknown-linux-musl
+      - uses: Swatinem/rust-cache@v2
+        if: github.job == 'linux-package'
+        with:
+          save-if: false
+      - name: Build
+        run: |
+          sudo apt-get update -qq && sudo apt-get install -y -qq musl-tools gdb >/dev/null
+          cargo build --release --locked --bin gh-review-watcher --target x86_64-unknown-linux-musl
+          .github/scripts/copy-scripts.sh /tmp/scripts
+      - name: Stress
+        run: |
+          sudo mkdir -p /tools /tmp/cores && sudo chmod 777 /tools /tmp/cores
+          cp "$(readlink -f "$(command -v gh)")" /tools/gh; cp "$(readlink -f "$(command -v jq)")" /tools/jq
+          sudo sysctl -w kernel.core_pattern=/tmp/cores/core.%p
+          bin=target/x86_64-unknown-linux-musl/release/gh-review-watcher
+          grep -m1 'model name' /proc/cpuinfo
+          .github/scripts/diag-stress.sh "$PWD/$bin" /tmp/scripts 480
+          docker run --rm --ulimit core=-1 -v "$PWD:/src:ro" -v /tools:/tools:ro -v /tmp/scripts:/tmp/scripts:ro -v /tmp/cores:/tmp/cores \
+            archlinux:latest /src/.github/scripts/diag-stress.sh "/src/$bin" /tmp/scripts 480
+          ls /tmp/cores | wc -l
+          for c in $(ls /tmp/cores/* 2>/dev/null | head -3); do
+            sudo gdb -batch -ex bt -ex 'x/3i $pc' -ex 'info registers' -ex 'thread apply all bt 12' "$bin" "$c" 2>&1 | head -150
+          done
+  clean:
+    name: Diag clean on ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-24.04, ubuntu-26.04]
+    runs-on: ${{ matrix.os }}
+    steps: *steps
