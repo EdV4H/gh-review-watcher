@@ -10,7 +10,7 @@ interval = 120
 
 # PR をブラウザで開く
 [on_select]
-command = "open {url}"
+command = "gh-review-watcher open {url}"
 
 # まとめ画面で選んだ指摘を、インラインコメントで送る
 [submit_review]
@@ -67,4 +67,4 @@ command = "gh pr checks {number} -R {repo} --web"
 
 [[actions]]
 name = "URL をコピー"
-command = "printf %s {url} | pbcopy"
+command = "gh-review-watcher copy {url}"

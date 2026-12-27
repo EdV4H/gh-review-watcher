@@ -2,6 +2,7 @@
 //! first-time user can act on.
 
 use crate::config::Config;
+use crate::platform::install_hint;
 use std::path::Path;
 
 /// `name` is an executable file in one of `path`'s directories.
@@ -42,12 +43,12 @@ fn commands(cfg: &Config) -> impl Iterator<Item = &str> {
 /// `gh` itself is reported by the poll (see [`explain_gh_failure`]).
 pub fn missing_tool_warnings(cfg: &Config, path: &str) -> Vec<String> {
     let uses = |script: &str| commands(cfg).any(|c| c.contains(script));
-    let mut needed: Vec<(&str, &str)> = Vec::new();
+    let mut needed: Vec<(&str, String)> = Vec::new();
     if uses("auto-review") {
-        needed.push(("claude", "Claude Code（auto-review が使う）"));
+        needed.push(("claude", "Claude Code（auto-review が使う）".to_string()));
     }
     if uses("auto-review") || uses("submit-review") || uses("auto-merge") {
-        needed.push(("jq", "jq（brew install jq）"));
+        needed.push(("jq", format!("jq（{}）", install_hint("jq"))));
     }
     needed
         .into_iter()
@@ -66,7 +67,10 @@ pub fn explain_gh_failure(spawn_failed: Option<&std::io::Error>, stderr: &str) -
             return format!("gh から返事がありませんでした。次の取得でやり直します（{e}）");
         }
         return if e.kind() == std::io::ErrorKind::NotFound {
-            "gh（GitHub CLI）が見つかりません。brew install gh で入れて、gh auth login でログインしてください".to_string()
+            format!(
+                "gh（GitHub CLI）が見つかりません。入れて（{}）、gh auth login でログインしてください",
+                install_hint("gh")
+            )
         } else {
             format!("gh を起動できませんでした: {e}")
         };
@@ -149,7 +153,7 @@ mod tests {
     #[test]
     fn explains_gh_failures() {
         let nf = std::io::Error::from(std::io::ErrorKind::NotFound);
-        assert!(explain_gh_failure(Some(&nf), "").contains("brew install gh"));
+        assert!(explain_gh_failure(Some(&nf), "").contains(&install_hint("gh")));
         let msg = explain_gh_failure(
             None,
             "To get started with GitHub CLI, please run:  gh auth login\n",

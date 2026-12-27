@@ -36,4 +36,4 @@ when = { kind = ["mine"], status = ["ci_failed", "conflict", "action"] }
 
 # Enter押下時: ブラウザでPRを開く
 [on_select]
-command = "open {url}"
+command = "gh-review-watcher open {url}"
