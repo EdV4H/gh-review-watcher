@@ -71,6 +71,10 @@ jobs:
         with:
           targets: x86_64-unknown-linux-musl
       - uses: Swatinem/rust-cache@v2
+        with:
+          # The cache's key does not have the Ubuntu version, and sqlite from
+          # another one made the daemon crash at its start.
+          key: ubuntu-24.04
       - name: Build the package
         run: |
           sudo apt-get update && sudo apt-get install -y musl-tools
